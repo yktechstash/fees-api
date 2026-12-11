@@ -23,7 +23,8 @@ func BillID(customerID string, sequence int) string {
 }
 
 // Bill is the open record of everything a Customer is being charged during one
-// Billing Period. Its Totals are the exact net Amount per Currency of its Line Items.
+// Billing Period. Its Totals are the exact net Amount per Currency of its Line
+// Items minus its Credits.
 type Bill struct {
 	ID         string       `json:"id"`
 	CustomerID string       `json:"customer_id"`
@@ -31,11 +32,13 @@ type Bill struct {
 	Period     Period       `json:"period"`
 	Status     BillStatus   `json:"status"`
 	LineItems  []LineItem   `json:"line_items"`
+	Credits    []Credit     `json:"credits"`
 	Totals     money.Totals `json:"totals"`
 }
 
-// NewBill returns an open Bill for the Customer customerID, with no Line Items
-// and zero Totals. It is the sequence-th Bill of that Customer and covers period.
+// NewBill returns an open Bill for the Customer customerID, with no Line Items,
+// no Credits and zero Totals. It is the sequence-th Bill of that Customer and
+// covers period.
 func NewBill(customerID string, sequence int, period Period) *Bill {
 	return &Bill{
 		ID:         BillID(customerID, sequence),
@@ -44,8 +47,97 @@ func NewBill(customerID string, sequence int, period Period) *Bill {
 		Period:     period,
 		Status:     BillOpen,
 		LineItems:  []LineItem{},
+		Credits:    []Credit{},
 		Totals:     money.Totals{},
 	}
+}
+
+// FindLineItem returns the Line Item of b with the given ID and whether it exists.
+func (b *Bill) FindLineItem(id string) (LineItem, bool) {
+	for _, li := range b.LineItems {
+		if li.ID == id {
+			return li, true
+		}
+	}
+	return LineItem{}, false
+}
+
+// FindCreditByKey returns the Credit of b with the given IdempotencyKey and
+// whether it exists.
+func (b *Bill) FindCreditByKey(key string) (Credit, bool) {
+	for _, c := range b.Credits {
+		if c.IdempotencyKey == key {
+			return c, true
+		}
+	}
+	return Credit{}, false
+}
+
+// AddCredit records req on b at time now as a Credit against target and returns
+// it. A reused IdempotencyKey with the same payload returns the original Credit
+// and b is unchanged, without checking target; a reused key with a different
+// payload returns an error wrapping ErrIdempotencyConflict. A closed Bill returns
+// an error wrapping ErrBillClosed. An invalid request returns an error wrapping
+// ErrInvalidRequest. A target owned by another Customer, or not matching
+// req.LineItemID, returns an error wrapping ErrLineItemNotFound. A Credit that
+// would make the Credits against its Line Item exceed its Amount returns an error
+// wrapping ErrCreditExceedsLineItem. On any error b is unchanged.
+func (b *Bill) AddCredit(req CreditRequest, target CreditTarget, now time.Time) (Credit, error) {
+	if b.Status != BillOpen {
+		return Credit{}, fmt.Errorf("%w: %s", ErrBillClosed, b.ID)
+	}
+	for _, c := range b.Credits {
+		if c.IdempotencyKey != req.IdempotencyKey {
+			continue
+		}
+		if !c.matches(req) {
+			return Credit{}, fmt.Errorf("%w: key %q", ErrIdempotencyConflict, req.IdempotencyKey)
+		}
+		return c, nil
+	}
+	if err := req.Validate(); err != nil {
+		return Credit{}, err
+	}
+	if target.CustomerID != b.CustomerID || target.LineItem.ID != req.LineItemID {
+		return Credit{}, fmt.Errorf("%w: %s", ErrLineItemNotFound, req.LineItemID)
+	}
+	if target.CreditedElsewhere < 0 || target.LineItem.Amount <= 0 {
+		return Credit{}, fmt.Errorf("%w: invalid credit target", ErrLineItemNotFound)
+	}
+	remaining, err := target.LineItem.Amount.Sub(target.CreditedElsewhere)
+	if err != nil {
+		return Credit{}, fmt.Errorf("add credit to bill %s: %w", b.ID, err)
+	}
+	for _, c := range b.Credits {
+		if c.LineItemID != req.LineItemID {
+			continue
+		}
+		if remaining, err = remaining.Sub(c.Amount); err != nil {
+			return Credit{}, fmt.Errorf("add credit to bill %s: %w", b.ID, err)
+		}
+	}
+	if req.Amount > remaining {
+		return Credit{}, fmt.Errorf("%w: %d micros remaining", ErrCreditExceedsLineItem, remaining)
+	}
+	totals := b.Totals.Clone()
+	if err := totals.Sub(target.LineItem.Currency, req.Amount); err != nil {
+		return Credit{}, fmt.Errorf("add credit to bill %s: %w", b.ID, err)
+	}
+	c := Credit{
+		ID:             fmt.Sprintf("%s-cr-%04d", b.ID, len(b.Credits)+1),
+		BillID:         b.ID,
+		IdempotencyKey: req.IdempotencyKey,
+		LineItemID:     req.LineItemID,
+		OriginalBillID: target.LineItem.BillID,
+		Reason:         req.Reason,
+		Amount:         req.Amount,
+		Currency:       target.LineItem.Currency,
+		Category:       target.LineItem.Category,
+		AddedAt:        now.UTC(),
+	}
+	b.Credits = append(b.Credits, c)
+	b.Totals = totals
+	return c, nil
 }
 
 // AddLineItem records the Line Item described by req on b at time now and

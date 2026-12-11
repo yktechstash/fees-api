@@ -140,6 +140,57 @@ func (b *Bill) AddCredit(req CreditRequest, target CreditTarget, now time.Time) 
 	return c, nil
 }
 
+// Close closes b at time now and returns its Invoice. The Invoice holds copies of
+// b's Line Items, Credits and Totals, so later changes to b do not affect it. A
+// closed Bill returns an error wrapping ErrBillClosed. If the Totals of b do not
+// equal its Line Items minus its Credits, Close returns an error and leaves b open.
+func (b *Bill) Close(now time.Time) (Invoice, error) {
+	if b.Status != BillOpen {
+		return Invoice{}, fmt.Errorf("%w: %s", ErrBillClosed, b.ID)
+	}
+	totals := money.Totals{}
+	for _, li := range b.LineItems {
+		if err := totals.Add(li.Currency, li.Amount); err != nil {
+			return Invoice{}, fmt.Errorf("close bill %s: %w", b.ID, err)
+		}
+	}
+	for _, c := range b.Credits {
+		if err := totals.Sub(c.Currency, c.Amount); err != nil {
+			return Invoice{}, fmt.Errorf("close bill %s: %w", b.ID, err)
+		}
+	}
+	if !totalsEqual(totals, b.Totals) {
+		return Invoice{}, fmt.Errorf("bill %s: %w", b.ID, ErrTotalsInvariant)
+	}
+	b.Status = BillClosed
+	return Invoice{
+		BillID:     b.ID,
+		CustomerID: b.CustomerID,
+		Sequence:   b.Sequence,
+		Period:     b.Period,
+		ClosedAt:   now.UTC(),
+		LineItems:  append([]LineItem{}, b.LineItems...),
+		Credits:    append([]Credit{}, b.Credits...),
+		Totals:     b.Totals.Clone(),
+	}, nil
+}
+
+// totalsEqual reports whether a and b hold the same Amount in every Currency. A
+// missing Currency counts as zero.
+func totalsEqual(a, b money.Totals) bool {
+	for c, m := range a {
+		if b[c] != m {
+			return false
+		}
+	}
+	for c, m := range b {
+		if a[c] != m {
+			return false
+		}
+	}
+	return true
+}
+
 // AddLineItem records the Line Item described by req on b at time now and
 // returns it. If a Line Item with the same IdempotencyKey already exists and
 // req has the same payload, that Line Item is returned and b is unchanged. A

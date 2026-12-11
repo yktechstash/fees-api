@@ -20,3 +20,7 @@ var ErrLineItemNotFound = errors.New("line item not found")
 // ErrCreditExceedsLineItem is returned when a Credit would make the Credits against
 // a Line Item total more than its Amount.
 var ErrCreditExceedsLineItem = errors.New("credits would exceed the line item amount")
+
+// ErrTotalsInvariant is returned when closing a Bill finds that its Totals do not
+// equal its Line Items minus its Credits.
+var ErrTotalsInvariant = errors.New("totals invariant violated")

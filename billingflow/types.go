@@ -22,3 +22,13 @@ type AddLineItemUpdate struct {
 type CloseBillSignal struct {
 	BillID string `json:"bill_id"`
 }
+
+// AddCreditUpdate is the input of the add-credit update. It targets the Customer's
+// open Bill.
+type AddCreditUpdate struct {
+	Request billing.CreditRequest `json:"request"`
+}
+
+// OffboardSignal is the input of the offboard signal. It has no fields: receiving it
+// closes the Customer's open Bill for good.
+type OffboardSignal struct{}

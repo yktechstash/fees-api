@@ -13,8 +13,15 @@ const TaskQueue = "fees"
 // UpdateAddLineItem is the name of the update that records a Line Item on a Bill.
 const UpdateAddLineItem = "add-line-item"
 
+// UpdateAddCredit is the name of the update that records a Credit on the open Bill.
+const UpdateAddCredit = "add-credit"
+
 // SignalCloseBill is the name of the signal that closes a Bill early.
 const SignalCloseBill = "close-bill"
+
+// SignalOffboard is the name of the signal that offboards a Customer: its open Bill
+// closes and no next Bill opens.
+const SignalOffboard = "offboard"
 
 // QueryGetBill is the name of the query that returns the open Bill.
 const QueryGetBill = "get-bill"
@@ -32,6 +39,12 @@ const (
 	// ErrTypeIdempotencyConflict is the type of an IdempotencyKey reused with a
 	// different payload.
 	ErrTypeIdempotencyConflict = "IdempotencyConflict"
+	// ErrTypeLineItemNotFound is the type of a Credit that names a Line Item the
+	// Customer does not have.
+	ErrTypeLineItemNotFound = "LineItemNotFound"
+	// ErrTypeCreditExceedsLineItem is the type of a Credit that would make the
+	// Credits against a Line Item total more than its Amount.
+	ErrTypeCreditExceedsLineItem = "CreditExceedsLineItem"
 )
 
 // WorkflowID returns the ID of the workflow that owns the Bills of customerID.
@@ -58,6 +71,10 @@ func toAppError(err error) error {
 		typ = ErrTypeIdempotencyConflict
 	case errors.Is(err, errBillClosing):
 		typ = ErrTypeBillClosing
+	case errors.Is(err, billing.ErrLineItemNotFound):
+		typ = ErrTypeLineItemNotFound
+	case errors.Is(err, billing.ErrCreditExceedsLineItem):
+		typ = ErrTypeCreditExceedsLineItem
 	default:
 		return err
 	}

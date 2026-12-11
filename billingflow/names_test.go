@@ -28,6 +28,8 @@ func TestToAppError(t *testing.T) {
 		{"bill closed", billing.ErrBillClosed, ErrTypeBillClosed},
 		{"idempotency conflict", billing.ErrIdempotencyConflict, ErrTypeIdempotencyConflict},
 		{"bill closing", errBillClosing, ErrTypeBillClosing},
+		{"line item not found", billing.ErrLineItemNotFound, ErrTypeLineItemNotFound},
+		{"credit exceeds line item", billing.ErrCreditExceedsLineItem, ErrTypeCreditExceedsLineItem},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -1,0 +1,7 @@
+.encore/
+encore.gen.go
+encore.gen.cue
+/.idea/
+.DS_Store
+*.test
+coverage.out

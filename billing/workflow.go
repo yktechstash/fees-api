@@ -41,11 +41,13 @@ var activityOptions = workflow.ActivityOptions{
 
 // BillWorkflow keeps one Bill from open to Invoice:
 //
-//  1. It writes the Bill's index row (RecordBillOpened).
+//  1. It starts the write of the Bill's index row (RecordBillOpened) and
+//     does not wait for it.
 //  2. It accepts Line Items through the add-line-item update, one at a time.
 //  3. It waits for the period-end timer or the close-bill signal.
-//  4. It rejects new Line Items, waits for accepted updates, makes the
-//     Invoice and saves it (SaveInvoice). The Invoice is the result.
+//  4. It rejects new Line Items and waits for accepted updates and for
+//     RecordBillOpened. Then it makes the Invoice and saves it (SaveInvoice).
+//     The Invoice is the result.
 func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
 	period, err := ParsePeriod(in.PeriodStart, in.PeriodEnd)
 	if err != nil {
@@ -81,12 +83,17 @@ func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
 	actx := workflow.WithActivityOptions(ctx, activityOptions)
 	var a *Activities
 
+	// The index row write retries with no limit (R17). The workflow does not
+	// wait for it here: the timer and the close signal must work at once, or a
+	// slow Postgres would keep the Bill OPEN after a close (R5, R6, R8). The
+	// workflow waits for it before SaveInvoice.
 	rec := BillRecord{BillID: in.BillID, CustomerID: in.CustomerID, PeriodStart: in.PeriodStart, PeriodEnd: in.PeriodEnd}
-	if err := workflow.ExecuteActivity(actx, a.RecordBillOpened, rec).Get(ctx, nil); err != nil {
-		return nil, err
-	}
+	recorded := workflow.ExecuteActivity(actx, a.RecordBillOpened, rec)
 
-	// Wait for the end of the period or a close request.
+	// Wait for the end of the period or a close request. The selector takes one
+	// close signal. A second signal, and signals that come after this point,
+	// stay in the channel and are dropped when the workflow completes. That is
+	// correct: a second close does not change the Bill (R19).
 	reason := ClosePeriodEnded
 	if wait := period.CloseAt().Sub(workflow.Now(ctx)); wait > 0 {
 		timerCtx, cancelTimer := workflow.WithCancel(ctx)
@@ -104,6 +111,11 @@ func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
 	b.state.Status = StatusClosing
 	b.state.CloseReason = reason
 	if err := workflow.Await(ctx, func() bool { return workflow.AllHandlersFinished(ctx) }); err != nil {
+		return nil, err
+	}
+
+	// The Invoice sets the index row to CLOSED, so the row must exist first.
+	if err := recorded.Get(ctx, nil); err != nil {
 		return nil, err
 	}
 
@@ -199,6 +211,8 @@ func (b *bill) add(ctx workflow.Context, req AddLineItemRequest) (LineItem, erro
 		return LineItem{}, err
 	}
 
+	// check above passed under the mutex, so this cannot fail. It stays as a
+	// guard: the totals must never leave the int64 range (R14).
 	totals := b.totals.Clone()
 	if err := applyLineItem(totals, req.TransactionType, req.Currency, req.AmountMicros); err != nil {
 		return LineItem{}, invalidArg(err.Error())

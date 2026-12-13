@@ -24,11 +24,6 @@ const (
 	StatusClosed Status = "CLOSED"
 )
 
-// Valid reports whether s is a known Status.
-func (s Status) Valid() bool {
-	return s == StatusOpen || s == StatusClosing || s == StatusClosed
-}
-
 // CloseReason records what closed a Bill.
 type CloseReason string
 
@@ -116,7 +111,9 @@ type WorkflowInput struct {
 	PeriodEnd   string `json:"period_end"`
 }
 
-// LineItem is one entry on a Bill.
+// LineItem is one entry on a Bill. TransactionID and RefundedTransactionID
+// are stored in lower case (R11), so a caller that compares a request body
+// with a LineItem must lower-case the request's UUIDs first.
 type LineItem struct {
 	// IdempotencyKey is the key of the request that added the Line Item. The
 	// API uses it to answer a retry after the Bill closed (R12).
@@ -159,12 +156,11 @@ func (r AddLineItemRequest) Validate() error {
 	case strings.TrimSpace(r.Description) == "":
 		return errors.New("description is required")
 	}
+	// R10: the refunded Transaction ID must be there on a REFUND, and it is
+	// not examined further.
 	if r.TransactionType == Refund {
 		if !isUUID(r.RefundedTransactionID) {
 			return errors.New("a REFUND must have a refunded_transaction_id that is a UUID")
-		}
-		if strings.EqualFold(r.RefundedTransactionID, r.TransactionID) {
-			return errors.New("refunded_transaction_id must differ from transaction_id")
 		}
 	} else if r.RefundedTransactionID != "" {
 		return errors.New("a CHARGE must not have a refunded_transaction_id")

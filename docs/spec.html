@@ -67,12 +67,12 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 <p><strong>The Fees API does these tasks:</strong> it opens bills, it adds charges and refunds, it closes bills, and it shows bills and invoices. <strong>It does not do these tasks:</strong> it does not calculate prices, convert currencies or collect money.</p>
 </div>
 <figure>
-<svg viewBox="0 0 640 330" role="img" aria-label="Components: a caller service calls the Fees API. The API starts, updates, signals and queries Bill workflows in Temporalite. Workflows write to Postgres through activities. The API reads closed bills from Postgres." style="width:100%;height:auto">
+<svg viewBox="0 0 640 330" role="img" aria-label="Components: a caller service calls the Fees API. The API starts, updates, signals and queries Bill workflows in the Temporal dev server. Workflows write to Postgres through activities. The API reads closed bills from Postgres." style="width:100%;height:auto">
 <defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8fd3ff"/></marker></defs>
 <g font-family="Hanken Grotesk,sans-serif" font-size="13" fill="#fff">
 <rect x="10" y="130" width="120" height="60" rx="6" fill="none" stroke="#c9dcef"/><text x="70" y="165" text-anchor="middle">Caller service</text>
 <rect x="200" y="130" width="130" height="60" rx="6" fill="#0d2c4c" stroke="#8fd3ff"/><text x="265" y="158" text-anchor="middle" font-weight="600">Fees API</text><text x="265" y="176" text-anchor="middle" fill="#c9dcef" font-size="11">Encore service</text>
-<rect x="420" y="20" width="200" height="140" rx="6" fill="none" stroke="#c9dcef"/><text x="520" y="42" text-anchor="middle">Temporalite</text>
+<rect x="420" y="20" width="200" height="140" rx="6" fill="none" stroke="#c9dcef"/><text x="520" y="42" text-anchor="middle">Temporal dev server</text>
 <rect x="440" y="60" width="160" height="80" rx="6" fill="#0d2c4c" stroke="#8fd3ff"/><text x="520" y="92" text-anchor="middle" font-weight="600">Bill workflow</text><text x="520" y="112" text-anchor="middle" fill="#c9dcef" font-size="11">one per bill</text>
 <rect x="420" y="230" width="200" height="80" rx="6" fill="none" stroke="#c9dcef"/><text x="520" y="262" text-anchor="middle">Postgres</text><text x="520" y="282" text-anchor="middle" fill="#c9dcef" font-size="11">bill index, transactions, invoices</text>
 <line x1="130" y1="160" x2="198" y2="160" stroke="#8fd3ff" stroke-width="2" marker-end="url(#ah)"/><text x="164" y="150" text-anchor="middle" fill="#c9dcef" font-size="11">REST</text>
@@ -131,6 +131,7 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 <li>If Temporal does not find the workflow, or the workflow is complete, the API reads Postgres. For an add line item request: if a line item on the invoice has the same key, the API gives it with 201. If not, and the row is CLOSED, the API gives 409. If there is no row, the API gives 404. For a close request: if the row is CLOSED, the API gives 202.</li>
 <li>The validator examines the idempotency key before the status. If the key is on the bill, the validator accepts the update, and the handler gives the first line item.</li>
 <li>Accepted updates run one at a time. Before the handler reserves the transaction ID, it examines the transaction ID and the totals again. Thus two updates that the validator accepted at the same time cannot use one transaction ID twice, and cannot cause an overflow.</li>
+<li>The local Temporal server is the Temporal CLI dev server (<code>temporal server start-dev</code>). The challenge asks for Temporalite. The last Temporalite release (v0.3.0) contains Temporal server 1.18.1. That server does not have Temporal updates, and R7 needs updates. The CLI dev server is the official replacement of Temporalite. It is also one local process with no other dependencies.</li>
 </ol>
 </div></section>
 

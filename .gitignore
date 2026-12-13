@@ -5,3 +5,5 @@ encore.gen.cue
 .DS_Store
 *.test
 coverage.out
+/.encore
+/encore.gen

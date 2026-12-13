@@ -62,8 +62,18 @@ func InvoiceID(billID string) string {
 	return uuid.NewSHA1(uuidNamespace, []byte("invoice:"+billID)).String()
 }
 
-// WorkflowID is the Temporal workflow ID of a Bill (R1).
-func WorkflowID(billID string) string { return "bill-" + billID }
+// WorkflowID is the Temporal workflow ID of a Bill: the Bill ID itself (R1).
+// The workflow refuses to run unless the Bill ID is a canonical UUID and its
+// workflow ID equals it, so the API can find a workflow started by hand (for
+// example from the Temporal UI).
+func WorkflowID(billID string) string { return billID }
+
+// IsCanonicalID reports whether id is a UUID in its one canonical spelling:
+// lower case with hyphens (R1, R28).
+func IsCanonicalID(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u.String() == id
+}
 
 // Period is a Billing Period: two calendar dates, both included.
 type Period struct {

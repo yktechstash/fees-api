@@ -105,7 +105,7 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 <h2>Rules</h2>
 <p>The code must obey these rules. The tests must show each rule.</p>
 <ol class="rules">
-<li>Each bill is one Temporal workflow. The workflow ID is <code>bill-{bill_id}</code>.</li>
+<li>Each bill is one Temporal workflow. The workflow ID is the <code>bill_id</code>, a UUID in lower case. Before it does any other step, the workflow makes two checks: the <code>bill_id</code> in its input is a UUID in lower case, and its own ID is the same as that <code>bill_id</code>. If a check fails, the workflow fails with a non-retryable <code>InvalidArgument</code> error and writes nothing.</li>
 <li>The API makes the <code>bill_id</code>. The <code>bill_id</code> is a UUID version 5 (SHA-1). The namespace is <code>6f1c3f0e-5b8e-4a55-9a52-6c7d0b3e9a10</code>. The name is <code>bill:{length of customer_id in bytes}:{customer_id}:{idempotency key}</code>. The length prefix makes the name different for each pair of values. Thus a retry of a create request gives the same bill, and two different pairs never give the same bill.</li>
 <li>Each create request and each add line item request must have an <code>Idempotency-Key</code> header. If the header is missing, the API rejects the request with 400.</li>
 <li>The caller sends <code>period_start</code> and <code>period_end</code> as <code>YYYY-MM-DD</code>. The <code>period_end</code> must not be before <code>period_start</code>. For a new bill, the <code>period_end</code> must not be before today in UTC. The API does not apply this check to a bill that exists (R21).</li>
@@ -261,7 +261,7 @@ create:['CATWD',[
 ['alt','Postgres not available'],['f','D','A','error'],['f','A','C','503 Unavailable. Caller retries'],['end'],
 ['n','A','Examine dates. period_end not before today (UTC)'],
 ['alt','Dates not valid'],['f','A','C','400 InvalidArgument'],['end'],
-['m','A','T','StartWorkflow(bill-{bill_id}, RejectDuplicate)'],
+['m','A','T','StartWorkflow(ID = bill_id, RejectDuplicate)'],
 ['alt','Temporal not available'],['f','T','A','connection error'],['f','A','C','503 Unavailable. Caller retries with same key'],['end'],
 ['alt','Temporal does not answer in time'],['f','A','C','504 DeadlineExceeded. Caller retries with same key'],['end'],
 ['alt','Workflow ID already used (a different request started it)'],['f','T','A','already started'],['n','A','Do not insert a row from this body'],['m','A','D','read bill row'],['f','A','C','Row exists: 400 if period is different, else 201 Bill'],['m','A','T','No row: QueryWorkflow(get-bill)'],['f','A','C','Query period is different: 400 FailedPrecondition'],['m','A','D','Same period: insert row from query data, skip if present'],['r','A','C','201 Bill'],['f','A','C','Query fails: 503 Unavailable or 504 DeadlineExceeded. Caller retries'],['end'],

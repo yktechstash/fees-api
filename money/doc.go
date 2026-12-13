@@ -1,4 +1,5 @@
-// Package money represents Amounts as whole micros (millionths of a currency's
-// major unit) so that arithmetic is exact. Fees never rounds or converts
-// currencies: every Amount stays in the Currency it was recorded in.
+// Package money represents money amounts as whole micros (millionths of the
+// major unit of a currency), so that arithmetic is exact. The package never
+// rounds and never converts currencies: each amount stays in the currency of
+// its line item.
 package money

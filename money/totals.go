@@ -2,12 +2,12 @@ package money
 
 import "fmt"
 
-// Totals holds the exact net Amount per Currency. Add and Sub write to the
+// Totals holds the exact net amount for each currency. Add and Sub write to the
 // map, so t must be non-nil: make it with make(Totals) or Clone. Reading a nil
 // Totals is safe.
 type Totals map[Currency]Micros
 
-// Add increases the Amount in currency c by m. An unsupported currency yields an
+// Add increases the amount in currency c by m. An unsupported currency yields an
 // error wrapping ErrUnsupportedCurrency; an overflow yields an error wrapping
 // ErrOverflow. On any error, t is left unchanged.
 func (t Totals) Add(c Currency, m Micros) error {
@@ -22,9 +22,9 @@ func (t Totals) Add(c Currency, m Micros) error {
 	return nil
 }
 
-// Sub decreases the Amount in currency c by m. An unsupported currency yields an
+// Sub decreases the amount in currency c by m. An unsupported currency yields an
 // error wrapping ErrUnsupportedCurrency; an overflow yields an error wrapping
-// ErrOverflow. On any error, t is left unchanged. The resulting Amount may be
+// ErrOverflow. On any error, t is left unchanged. The resulting amount can be
 // negative.
 func (t Totals) Sub(c Currency, m Micros) error {
 	if !c.Valid() {

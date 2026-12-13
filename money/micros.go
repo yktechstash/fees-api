@@ -9,10 +9,11 @@ import (
 // MicrosPerUnit is the number of micros in one major unit of a currency.
 const MicrosPerUnit Micros = 1_000_000
 
-// ErrOverflow is returned when an Amount arithmetic result does not fit in Micros.
+// ErrOverflow is returned when the result of an addition or a subtraction
+// does not fit in Micros.
 var ErrOverflow = errors.New("amount overflow")
 
-// Micros is an Amount counted in whole micros (millionths of a currency's major
+// Micros is an amount counted in whole micros (millionths of a currency's major
 // unit). It is signed: a negative total means the customer has a credit.
 type Micros int64
 

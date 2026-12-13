@@ -122,16 +122,17 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 <li>When a bill closes, the workflow stops new line items first. Then it waits until all accepted updates finish. Then it makes the invoice.</li>
 <li>The invoice ID is a UUID version 5 with the namespace of R2 and the name <code>invoice:{bill_id}</code>. The workflow writes the invoice and sets the bill to CLOSED in one database transaction. A retry of this write does not make a second invoice.</li>
 <li>Infrastructure errors in activities (for example, Postgres not available) retry with no limit on attempts. The interval starts at 1 second and goes up to 1 minute. Business errors are non-retryable: <code>TransactionExists</code> from <code>ReserveTransaction</code> and all validation errors. The activity fails at once, and the update gives the error.</li>
-<li>If the bill row is OPEN, the API reads the state from the workflow with the query <code>get-bill</code>. If the query gives status CLOSED, or Temporal does not find the workflow, the API reads Postgres. If the bill row is CLOSED, the API reads the invoice from Postgres.</li>
-<li>A close request gives 202 with a body. The body has the bill at the time of the close: the status, the line items, the totals and the invoice ID. Updates that Temporal accepted before the close can still add line items. The invoice has the final line items and totals. A close request on a CLOSED bill gives 202 with the data from the invoice. It does not make a second invoice.</li>
+<li>If the bill row is OPEN, the API reads the state from the workflow with the query <code>get-bill</code>. If the query gives status CLOSED, or Temporal does not find the workflow, the API reads Postgres again. If the bill row is CLOSED, the API reads the invoice from Postgres. If the bill row is still OPEN, the state is not consistent (R24), and the API gives 503. If Temporal is not available, the API gives 503. If Temporal does not answer before the time limit, the API gives 504.</li>
+<li>A close request gives 202 with a body. The body has the bill at the time of the close: the status, the line items, the totals and the invoice ID. Updates that Temporal accepted before the close can still add line items. The invoice has the final line items and totals. A close request on a CLOSED bill gives 202 with the data from the invoice. It does not make a second invoice. If the row is OPEN, the API sends the signal. If Temporal says that the workflow is not found or complete, the API continues. Then the API makes the body with the same steps as <code>GET /bills/:id</code> (R18). If the query fails because Temporal is not available, the API gives 503. If Temporal does not answer before the time limit, the API gives 504. The signal can be already sent. The caller sends the close request again. This is safe, because a second close does not change the bill. The API never gives 202 with a smaller body.</li>
 <li>All money amounts are int64 micros. The API never uses floating point numbers for money.</li>
-<li>Before a create, the API reads the bill row in Postgres with the <code>bill_id</code>. If the row exists, the API gives that bill with 201 and does no other check. Thus a retry after <code>period_end</code>, or after Temporal deletes the history, gives the same bill.</li>
-<li>The API starts the workflow with <code>WorkflowIDReusePolicy</code> <code>RejectDuplicate</code>. If Temporal says that the workflow ID is already used, the API gives the existing bill. Thus a closed bill never gets a second run.</li>
+<li>Before a create, the API reads the bill row in Postgres with the <code>bill_id</code>. If the row exists and <code>period_start</code> or <code>period_end</code> is different from the request, the API gives 400 <code>FailedPrecondition</code> (R12). If the row exists and the body is the same, the API gives that bill with 201. It does not examine the dates against today again (R4). Thus a retry after <code>period_end</code>, or after Temporal deletes the history, gives the same bill.</li>
+<li>The API starts the workflow with <code>WorkflowIDReusePolicy</code> <code>RejectDuplicate</code>. If Temporal says that the workflow ID is already used, the API continues with the existing bill. Thus a closed bill never gets a second run. After the start and the row insert, the API reads the bill row again and compares <code>period_start</code> and <code>period_end</code> with the request. If they are different, the API gives 400 <code>FailedPrecondition</code>. Thus, when two create requests with the same key and different bodies run at the same time, the request that loses gets 400.</li>
 <li>Each line item keeps its idempotency key. The invoice keeps the key of each line item.</li>
-<li>If Temporal does not find the workflow, or the workflow is complete, the API reads Postgres. For an add line item request: if a line item on the invoice has the same key, the API gives it with 201. If not, and the row is CLOSED, the API gives 409. If there is no row, the API gives 404. For a close request: if the row is CLOSED, the API gives 202.</li>
+<li>If Temporal does not find the workflow, or the workflow is complete, the API reads Postgres. For an add line item request: if a line item on the invoice has the same key, the API compares the body with that line item. If the body is the same, the API gives the line item with 201. If the body is different, the API gives 400 <code>FailedPrecondition</code> (R12). If no line item has the key and the row is CLOSED, the API gives 409. If there is no row, the API gives 404. If the row is still OPEN, the state is not consistent (for example, an operator terminated the workflow). The API writes a log entry and gives 503 <code>Unavailable</code>. The caller sends the request again. For a close request: the API continues as R19 says. If Temporal is not available during an add line item request, the API gives 503. If Temporal does not answer before the time limit, the API gives 504.</li>
 <li>The validator examines the idempotency key before the status. If the key is on the bill, the validator accepts the update, and the handler gives the first line item.</li>
 <li>Accepted updates run one at a time. Before the handler reserves the transaction ID, it examines the transaction ID and the totals again. Thus two updates that the validator accepted at the same time cannot use one transaction ID twice, and cannot cause an overflow.</li>
 <li>The local Temporal server is the Temporal CLI dev server (<code>temporal server start-dev</code>). The challenge asks for Temporalite. The last Temporalite release (v0.3.0) contains Temporal server 1.18.1. That server does not have Temporal updates, and R7 needs updates. The CLI dev server is the official replacement of Temporalite. It is also one local process with no other dependencies.</li>
+<li>The API examines each ID in a path (<code>bill_id</code> and invoice ID). If the ID is not a UUID, the API gives 404 <code>NotFound</code>. It does not read Postgres.</li>
 </ol>
 </div></section>
 
@@ -143,11 +144,11 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 <thead><tr><th>Endpoint</th><th>Body</th><th>Success</th><th>Errors</th></tr></thead>
 <tbody>
 <tr><td><code>POST /bills</code></td><td><code>customer_id</code>, <code>period_start</code>, <code>period_end</code>. Header <code>Idempotency-Key</code>.</td><td>201 with the bill. A retry with the same key gives the same bill.</td><td>400 body not valid. 400 same key with a different body. 503 Temporal or Postgres not available.</td></tr>
-<tr><td><code>POST /bills/:id/line-items</code></td><td><code>transaction_id</code>, <code>transaction_type</code>, <code>amount_micros</code>, <code>currency</code>, <code>description</code>, <code>refunded_transaction_id</code> (refund only). Header <code>Idempotency-Key</code>.</td><td>201 with the line item. A retry with the same key gives the first line item, also after the bill closes.</td><td>400 body not valid. 400 same key with a different body. 404 no bill. 409 bill not open. 409 transaction ID used. 503 Temporal not available. 504 time limit.</td></tr>
-<tr><td><code>POST /bills/:id/close</code></td><td>none</td><td>202 with the bill at the time of the close: status (CLOSING or CLOSED), line items, totals and invoice ID. The invoice has the final totals. Poll <code>GET /bills/:id</code> until the status is CLOSED.</td><td>404 no bill. 503 Temporal or Postgres not available.</td></tr>
-<tr><td><code>GET /bills/:id</code></td><td>none</td><td>200 with the bill, the line items and the totals. A closed bill also has the invoice ID.</td><td>404 no bill. 503 Temporal or Postgres not available.</td></tr>
+<tr><td><code>POST /bills/:id/line-items</code></td><td><code>transaction_id</code>, <code>transaction_type</code>, <code>amount_micros</code>, <code>currency</code>, <code>description</code>, <code>refunded_transaction_id</code> (refund only). Header <code>Idempotency-Key</code>.</td><td>201 with the line item. A retry with the same key gives the first line item, also after the bill closes.</td><td>400 body not valid. 400 same key with a different body. 404 no bill. 404 ID not a UUID. 409 bill not open. 409 transaction ID used. 503 Temporal not available, or row OPEN and workflow not found. 504 time limit.</td></tr>
+<tr><td><code>POST /bills/:id/close</code></td><td>none</td><td>202 with the bill at the time of the close: status (CLOSING or CLOSED), line items, totals and invoice ID. The invoice has the final totals. Poll <code>GET /bills/:id</code> until the status is CLOSED. The API makes the body as <code>GET /bills/:id</code> does.</td><td>404 no bill. 404 ID not a UUID. 503 Temporal or Postgres not available, or row OPEN and workflow not found. 504 time limit. The caller sends the close again.</td></tr>
+<tr><td><code>GET /bills/:id</code></td><td>none</td><td>200 with the bill, the line items and the totals. A closed bill also has the invoice ID.</td><td>404 no bill. 404 ID not a UUID. 503 Temporal or Postgres not available, or row OPEN and workflow not found. 504 time limit.</td></tr>
 <tr><td><code>GET /bills?customer_id=&amp;status=</code></td><td>none. <code>customer_id</code> is necessary. <code>status</code> is optional: <code>OPEN</code> or <code>CLOSED</code>.</td><td>200 with a list of bills. A CLOSING bill shows as OPEN, because the index row changes only when the invoice is written.</td><td>400 <code>customer_id</code> missing or status not valid. 503 Postgres not available.</td></tr>
-<tr><td><code>GET /invoices/:id</code></td><td>none</td><td>200 with the invoice</td><td>404 no invoice. 503 Postgres not available.</td></tr>
+<tr><td><code>GET /invoices/:id</code></td><td>none</td><td>200 with the invoice</td><td>404 no invoice. 404 ID not a UUID. 503 Postgres not available.</td></tr>
 </tbody></table>
 </div>
 <p>Encore error codes: <code>InvalidArgument</code> and <code>FailedPrecondition</code> (same key, different body) are 400. <code>NotFound</code> is 404. <code>Aborted</code> (bill not open) and <code>AlreadyExists</code> (transaction ID used) are 409. <code>Unavailable</code> is 503. <code>DeadlineExceeded</code> is 504.</p>
@@ -156,7 +157,7 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 
 <section class="band" id="create"><div class="in">
 <h2>Create a bill</h2>
-<p>The API makes the bill ID from the customer ID and the idempotency key. Then it reads the bill row in Postgres. If the row exists, the API gives that bill. Thus a retry finds the same bill, also after <code>period_end</code> and after Temporal deletes the history. The API and the workflow both write the index row. Thus a stop of the API after the workflow starts does not lose the row.</p>
+<p>The API makes the bill ID from the customer ID and the idempotency key. Then it reads the bill row in Postgres. If the row exists with the same period, the API gives that bill. If the period is different, the API gives 400. Thus a retry finds the same bill, also after <code>period_end</code> and after Temporal deletes the history. The API and the workflow both write the index row. Thus a stop of the API after the workflow starts does not lose the row.</p>
 <figure><div class="scroll"><svg class="seq" data-seq="create" role="img" aria-label="Sequence for create a bill, with the failure paths"></svg></div>
 <figcaption>If Temporal is not available, nothing changes and the caller retries. The reuse policy <code>RejectDuplicate</code> stops a second run of a closed bill. If the workflow ID is already used, the API gives the existing bill.</figcaption></figure>
 </div></section>
@@ -170,7 +171,7 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 
 <section class="band" id="close"><div class="in">
 <h2>Close a bill</h2>
-<p>A close request sends a signal. Then the API queries the bill and gives 202 with the bill at the time of the close: the line items, the totals and the invoice ID. Updates that Temporal accepted before the close can still add line items. The invoice has the final line items and totals. The caller reads the bill until the status is CLOSED.</p>
+<p>A close request sends a signal. Then the API queries the bill and gives 202 with the bill at the time of the close: the line items, the totals and the invoice ID. Updates that Temporal accepted before the close can still add line items. The invoice has the final line items and totals. The caller reads the bill until the status is CLOSED. The API makes the body with the steps of <code>GET /bills/:id</code>. If the query fails, the API gives 503 or 504, and the caller sends the close again.</p>
 <figure><div class="scroll"><svg class="seq" data-seq="close" role="img" aria-label="Sequence for close a bill, with the failure paths"></svg></div>
 <figcaption>A close request is safe to send more than once. A second request on a closed bill gives 202 with the data from the invoice and makes no change.</figcaption></figure>
 </div></section>
@@ -209,6 +210,9 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 <tr><td>A total goes above or below the int64 limit.</td><td>The validator or the handler rejects the line item.</td><td>The API gives 400. The bill does not change.</td></tr>
 <tr><td>An activity gives a business error, for example <code>TransactionExists</code>.</td><td>The error is non-retryable. The activity does not retry.</td><td>The update fails at once. The API gives 409. The bill does not change, and the close does not wait.</td></tr>
 <tr><td>The caller sends a used key with a different body.</td><td>The API compares the body with the first request.</td><td>The API gives 400 <code>FailedPrecondition</code>. Nothing changes.</td></tr>
+<tr><td>Two create requests with the same key and different bodies run at the same time.</td><td>One request starts the workflow and writes the row.</td><td>The other request reads the row again and compares the period. The API gives it 400 <code>FailedPrecondition</code>.</td></tr>
+<tr><td>Temporal does not find the workflow, or the workflow is complete, but the bill row is OPEN.</td><td>The state is not consistent. For example, an operator terminated the workflow.</td><td>The API writes a log entry and gives 503. The caller sends the request again. An operator examines the workflow.</td></tr>
+<tr><td>The <code>get-bill</code> query fails after the close signal.</td><td>The signal can be sent. The API has no body.</td><td>The API gives 503 or 504. The caller sends the close again. A second close does not change the bill (R19).</td></tr>
 </tbody></table>
 </div>
 </div></section>
@@ -251,8 +255,8 @@ create:['CATWD',[
 ['n','A','bill_id = UUIDv5(bill:len:customer_id:key)'],
 ['alt','Key or customer_id missing'],['f','A','C','400 InvalidArgument'],['end'],
 ['m','A','D','read bill row by bill_id'],
-['alt','Row exists (a retry)'],['r','D','A','bill row'],['r','A','C','201 same Bill. No date check'],['end'],
-['alt','Row exists, body is different'],['f','A','C','400 FailedPrecondition'],['end'],
+['alt','Row exists, period is different'],['r','D','A','bill row'],['f','A','C','400 FailedPrecondition'],['end'],
+['alt','Row exists, same body (a retry)'],['r','D','A','bill row'],['r','A','C','201 same Bill. No check against today'],['end'],
 ['alt','Postgres not available'],['f','D','A','error'],['f','A','C','503 Unavailable. Caller retries'],['end'],
 ['n','A','Examine dates. period_end not before today (UTC)'],
 ['alt','Dates not valid'],['f','A','C','400 InvalidArgument'],['end'],
@@ -264,14 +268,18 @@ create:['CATWD',[
 ['m','W','D','RecordBillOpened: insert OPEN row, skip if present'],
 ['m','A','D','insert OPEN row, skip if present'],
 ['alt','Postgres not available'],['f','D','A','error'],['f','A','C','503. The workflow activity writes the row'],['end'],
-['m','A','D','read bill row'],
+['m','A','D','read bill row again'],
+['alt','Period is different (a concurrent create won)'],['f','A','C','400 FailedPrecondition'],['end'],
 ['r','A','C','201 Bill']]],
 add:['CATWD',[
 ['m','C','A','POST /bills/{id}/line-items, Idempotency-Key'],
+['alt','ID not a UUID'],['f','A','C','404 NotFound. No Postgres call'],['end'],
 ['alt','Body not valid'],['f','A','C','400 InvalidArgument'],['end'],
 ['m','A','T','UpdateWorkflow(add-line-item, update ID = key)'],
+['alt','Temporal not available'],['f','T','A','connection error'],['f','A','C','503 Unavailable. Caller retries with same key'],['end'],
+['alt','Temporal does not answer in time'],['f','A','C','504 DeadlineExceeded. Caller retries with same key'],['end'],
 ['alt','Temporal server: same update ID'],['r','T','A','first result'],['r','A','C','201 first line item. 400 if body is different'],['end'],
-['alt','Workflow not found, or workflow complete'],['f','T','A','not found / completed'],['m','A','D','read bill row and invoice item by key'],['r','A','C','201 if key on invoice. Else 409 if row CLOSED. 404 if no row'],['end'],
+['alt','Workflow not found, or workflow complete'],['f','T','A','not found / completed'],['m','A','D','read bill row and invoice item by key'],['r','A','C','Key on invoice: 201. 400 if body is different'],['f','A','C','Key not found: 409 if row CLOSED. 404 if no row'],['f','A','C','Row still OPEN: log, 503. Caller retries'],['end'],
 ['m','T','W','run validator'],
 ['alt','Same key seen on this bill (examined first)'],['n','W','accept. Handler gives the first line item'],['r','W','A','first line item'],['r','A','C','201 first line item. 400 if body is different'],['end'],
 ['alt','Bill is CLOSING or CLOSED'],['f','W','A','reject: bill not open'],['f','A','C','409 Aborted'],['end'],
@@ -287,18 +295,23 @@ add:['CATWD',[
 ['r','A','C','201 line item']]],
 close:['CATWD',[
 ['m','C','A','POST /bills/{id}/close'],
+['alt','ID not a UUID'],['f','A','C','404 NotFound. No Postgres call'],['end'],
 ['m','A','D','read bill row'],
 ['alt','No row'],['f','A','C','404 NotFound'],['end'],
+['alt','Postgres not available'],['f','A','C','503 Unavailable. Caller retries'],['end'],
 ['alt','Row is CLOSED'],['m','A','D','read invoice'],['r','A','C','202 with invoice data. No change'],['end'],
 ['m','A','T','SignalWorkflow(close-bill)'],
-['alt','Workflow not found, or workflow complete'],['f','T','A','not found / completed'],['m','A','D','read row and invoice'],['r','A','C','202 with invoice data. No change'],['end'],
 ['alt','Temporal not available'],['f','A','C','503 Unavailable. Caller retries'],['end'],
+['alt','Workflow not found, or workflow complete'],['f','T','A','not found / completed'],['n','A','Continue. Make the body as GET /bills/{id} does'],['end'],
 ['m','T','W','close-bill signal'],
 ['n','W','status = CLOSING. Finalize starts. See next diagram'],
-['m','A','T','QueryWorkflow(get-bill)'],
+['m','A','T','QueryWorkflow(get-bill), as GET /bills/{id}'],
+['alt','Temporal not available'],['f','A','C','503 Unavailable. Caller retries the close (R19)'],['end'],
+['alt','Temporal does not answer in time'],['f','A','C','504 DeadlineExceeded. Caller retries the close (R19)'],['end'],
+['alt','Workflow not found'],['f','T','A','not found'],['m','A','D','read row and invoice again'],['r','A','C','202 Bill: CLOSED, with invoice'],['f','A','C','Row still OPEN: log, 503. Caller retries'],['end'],
 ['m','T','W','get-bill'],
-['r','W','A','bill: CLOSING, items, totals, invoice_id'],
-['alt','Query fails'],['r','A','C','202 with bill_id and invoice_id only'],['end'],
+['r','W','A','bill: status, items, totals, invoice_id'],
+['alt','Status is CLOSED'],['m','A','D','read row and invoice again'],['r','A','C','202 Bill: CLOSED, with invoice'],['end'],
 ['r','A','C','202 with bill at close time. Final totals are on the invoice']]],
 finalize:['CAWD',[
 ['n','W','Timer at 00:00 UTC after period_end, or close-bill signal'],
@@ -313,12 +326,14 @@ finalize:['CAWD',[
 ['s','W','status = CLOSED. Workflow completes with the invoice']]],
 read:['CATWD',[
 ['m','C','A','GET /bills/{id}'],
+['alt','ID not a UUID'],['f','A','C','404 NotFound. No Postgres call'],['end'],
 ['m','A','D','read bill row'],
 ['alt','No row'],['f','A','C','404 NotFound'],['end'],
 ['alt','Row is CLOSED'],['m','A','D','read invoice'],['r','A','C','200 Bill: CLOSED, with invoice'],['end'],
 ['m','A','T','QueryWorkflow(get-bill)'],
 ['alt','Temporal not available'],['f','A','C','503 Unavailable'],['end'],
-['alt','Workflow not found'],['f','T','A','not found'],['m','A','D','read row and invoice again'],['r','A','C','200 Bill: CLOSED, with invoice'],['end'],
+['alt','Temporal does not answer in time'],['f','A','C','504 DeadlineExceeded'],['end'],
+['alt','Workflow not found'],['f','T','A','not found'],['m','A','D','read row and invoice again'],['r','A','C','200 Bill: CLOSED, with invoice'],['f','A','C','Row still OPEN: log, 503'],['end'],
 ['m','T','W','get-bill'],
 ['r','W','A','bill: status, items, totals'],
 ['alt','Status is CLOSED'],['m','A','D','read row and invoice again'],['r','A','C','200 Bill: CLOSED, with invoice'],['end'],

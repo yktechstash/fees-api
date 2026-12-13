@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// Currency is the code of the currency an Amount is denominated in.
+// Currency is the code of the currency of an amount.
 type Currency string
 
 const (
@@ -29,7 +29,7 @@ func ParseCurrency(s string) (Currency, error) {
 	return c, nil
 }
 
-// Valid reports whether c is a supported currency for Amounts.
+// Valid reports whether c is a supported currency for amounts.
 func (c Currency) Valid() bool {
 	switch c {
 	case USD, GEL:

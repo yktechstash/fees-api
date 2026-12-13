@@ -1,28 +1,33 @@
 # Glossary
 
+These terms have the same meanings in `docs/spec.html`. The spec adds the formats and the API names.
+
 **Bill**
-The running record of what one customer owes for one billing period. It is Open while line items accrue and Closed once the period ends. Identified by a bill ID.
+The record of what one customer owes for one billing period. A bill is Open, Closing or Closed. An Open bill accepts line items. A Closing bill accepts no new line items, and its invoice is not yet made. A Closed bill has its invoice. A customer can have more than one open bill for the same period.
 
 **Billing period**
-The span of calendar dates (normally a month) a bill covers, first and last day both included.
+Two calendar dates: the first day and the last day. The bill includes the two dates. Usually a billing period is one month.
 
 **Line item**
-One entry on a bill: an amount, a currency, a description and a transaction type. A bill may carry line items in different currencies.
+One entry on a bill. It has a transaction ID, a transaction type, an amount, a currency and a description. A bill can have line items in different currencies.
 
 **Transaction type**
-Whether a line item is a Charge (adds to what the customer owes) or a Refund (reduces it).
+Charge or Refund. A Charge adds to the amount that the customer owes. A Refund removes from the amount that the customer owes.
 
 **Transaction ID**
-The unique identifier of the real-world transaction a line item bills for. Never reused: one transaction appears on at most one line item. A refund also names the transaction ID it reverses, which may sit on an earlier bill.
+The identifier of the real transaction that a line item bills. You can use a transaction ID on one line item only, on all bills, for all time.
 
-**Close**
-Ending a bill, either because its billing period ended or because it was explicitly closed. A Closed bill accepts no further line items.
-
-**Invoice**
-The final, unchangeable statement produced when a bill closes: its line items and one total per currency. One invoice per bill. A currency's total may be negative, because a refund can land on a later bill than the charge it reverses.
+**Refunded transaction ID**
+On a refund, the transaction ID of the charge that the refund reverses. That charge can be on an earlier bill.
 
 **Idempotency key**
-A caller-supplied key that makes a request safe to retry: repeating it has no further effect and returns the original result. It identifies a request, not a transaction.
+A key that the caller sends to identify one request. If the caller sends the same request again with the same key, the system does not do the work again. It gives the first result. The key identifies a request. It does not identify a transaction.
+
+**Close**
+The end of a bill. A close occurs when the caller sends a close request, or when the billing period ends. A bill that closes accepts no new line items.
+
+**Invoice**
+The final statement that the system makes when a bill closes. It has all line items and one total for each currency. Nobody can change an invoice. Each bill has one invoice. A total can be less than zero, because a refund can be on a later bill than its charge.
 
 **Micros**
-The unit for money amounts: millionths of a currency's major unit (1 USD = 1,000,000 micros).
+The unit for money. One micro is one millionth of the major unit of a currency. 1 USD is 1,000,000 micros.

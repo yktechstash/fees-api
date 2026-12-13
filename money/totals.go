@@ -2,7 +2,9 @@ package money
 
 import "fmt"
 
-// Totals holds the exact net Amount per Currency.
+// Totals holds the exact net Amount per Currency. Add and Sub write to the
+// map, so t must be non-nil: make it with make(Totals) or Clone. Reading a nil
+// Totals is safe.
 type Totals map[Currency]Micros
 
 // Add increases the Amount in currency c by m. An unsupported currency yields an

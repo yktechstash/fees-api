@@ -13,7 +13,7 @@ const MicrosPerUnit Micros = 1_000_000
 var ErrOverflow = errors.New("amount overflow")
 
 // Micros is an Amount counted in whole micros (millionths of a currency's major
-// unit). It is signed: a negative Amount means Pave owes the Customer.
+// unit). It is signed: a negative total means the customer has a credit.
 type Micros int64
 
 // Add returns the sum of m and o. If the sum overflows int64 in either

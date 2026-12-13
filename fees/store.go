@@ -45,19 +45,21 @@ func (s *Store) RecordBillOpened(ctx context.Context, b billing.BillRecord) erro
 
 // ReserveTransaction claims a transaction ID for a bill (R11). It succeeds
 // again for the same bill.
+//
+// It uses two statements on purpose. If a concurrent transaction inserts the
+// same ID, the INSERT waits for it and then does nothing. A SELECT in the
+// same statement would use the snapshot from before that wait and find no
+// row. A second statement takes a new snapshot (READ COMMITTED), so it sees
+// the committed owner.
 func (s *Store) ReserveTransaction(ctx context.Context, transactionID, billID string) error {
+	if _, err := s.db.Exec(ctx, `
+		INSERT INTO transactions (transaction_id, bill_id) VALUES ($1, $2)
+		ON CONFLICT (transaction_id) DO NOTHING`, transactionID, billID); err != nil {
+		return err
+	}
 	var owner string
-	err := s.db.QueryRow(ctx, `
-		WITH ins AS (
-			INSERT INTO transactions (transaction_id, bill_id) VALUES ($1, $2)
-			ON CONFLICT (transaction_id) DO NOTHING
-			RETURNING bill_id
-		)
-		SELECT bill_id::text FROM ins
-		UNION ALL
-		SELECT bill_id::text FROM transactions WHERE transaction_id = $1
-		LIMIT 1`, transactionID, billID).Scan(&owner)
-	if err != nil {
+	if err := s.db.QueryRow(ctx, `
+		SELECT bill_id::text FROM transactions WHERE transaction_id = $1`, transactionID).Scan(&owner); err != nil {
 		return err
 	}
 	if owner != billID {

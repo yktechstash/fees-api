@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"encore.dev/beta/errs"
+	"encore.dev/rlog"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/temporal"
 
@@ -49,10 +50,34 @@ func isGone(err error) bool {
 	return errors.As(err, &nf)
 }
 
-// fromTemporal maps an error of the Temporal connection.
-func fromTemporal(err error) error {
-	if errors.Is(err, context.DeadlineExceeded) {
-		return errs.B().Code(errs.DeadlineExceeded).Cause(err).Msg("Temporal did not answer in time; retry with the same Idempotency-Key").Err()
+// timedOut reports whether a Temporal call ended because of our time limit.
+// The SDK (v1.41) never returns context.DeadlineExceeded itself: query,
+// signal and start give *serviceerror.DeadlineExceeded, and update wraps that
+// in *client.WorkflowUpdateServiceTimeoutOrCanceledError. The server can also
+// give DeadlineExceeded a moment before tctx expires, so both checks are
+// needed.
+func timedOut(tctx context.Context, err error) bool {
+	if errors.Is(tctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var de *serviceerror.DeadlineExceeded
+	return errors.As(err, &de)
+}
+
+// fromTemporal maps an error of a Temporal call made with tctx: 504 if our
+// time limit ended, else 503.
+func fromTemporal(tctx context.Context, err error) error {
+	if timedOut(tctx, err) {
+		return errs.B().Code(errs.DeadlineExceeded).Cause(err).Msg("Temporal did not answer in time; send the request again").Err()
 	}
 	return errs.B().Code(errs.Unavailable).Cause(err).Msg("Temporal not available").Err()
+}
+
+// inconsistent is R24: the bill row is OPEN, but Temporal has no running
+// workflow (for example, an operator terminated it). An operator must
+// examine it, so the API writes a log entry and gives 503.
+func inconsistent(billID string) error {
+	rlog.Error("bill row is OPEN but its workflow is not running", "bill_id", billID, "workflow_id", billing.WorkflowID(billID))
+	return errs.B().Code(errs.Unavailable).
+		Msg("bill " + billID + " is OPEN but its workflow is not running; an operator must examine it").Err()
 }

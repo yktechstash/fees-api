@@ -2,7 +2,7 @@
 
 A fees API built with [Encore](https://encore.dev) and [Temporal](https://temporal.io). Each bill is one Temporal workflow. The workflow opens at the start of a billing period, accrues charges and refunds, and closes into an invoice. The close happens when the period ends or when a caller asks for it.
 
-- **Spec:** [`docs/spec.html`](docs/spec.html) has rules R1–R27, the API, sequence diagrams with every failure path, and a failure and recovery table. It is written in ASD-STE100 Simplified Technical English. A rendered copy is at https://claude.ai/artifact/Gs7skQayjkQP8SQnpn6B5b.
+- **Spec:** [`docs/spec.html`](docs/spec.html) has rules R1–R28, the API, sequence diagrams with every failure path, and a failure and recovery table. It is written in ASD-STE100 Simplified Technical English. A rendered copy is at https://claude.ai/artifact/Gs7skQayjkQP8SQnpn6B5b.
 - **Terms:** [`GLOSSARY.md`](GLOSSARY.md).
 
 ## Run it
@@ -24,37 +24,48 @@ The challenge asks for Temporalite. Its last release, v0.3.0, bundles Temporal *
 
 ## Try it
 
-```sh
-B=http://localhost:4000
+This needs `curl`, `jq` and `uuidgen`. Each run makes a new bill, because the key and the transaction IDs are new.
 
-# Open a bill. The same Idempotency-Key always gives the same bill.
-curl -s -X POST $B/bills -H 'Idempotency-Key: dec-2026-acme' \
-  -d '{"customer_id":"acme","period_start":"2026-12-01","period_end":"2026-12-31"}'
+```sh
+B=http://localhost:4000                           # the URL that `encore run` prints
+KEY="demo-$(date -u +%s)"                         # a new idempotency key per run
+START=$(date -u +%F)                              # the period must not end before today (R4)
+END=$(date -u -v+30d +%F 2>/dev/null || date -u -d '+30 days' +%F)   # macOS or GNU date
+TX1=$(uuidgen | tr A-F a-f); TX2=$(uuidgen | tr A-F a-f)
+
+# Open a bill and keep its ID. The same Idempotency-Key always gives the same bill.
+BILL=$(curl -s -X POST $B/bills -H "Idempotency-Key: $KEY" \
+  -d "{\"customer_id\":\"acme\",\"period_start\":\"$START\",\"period_end\":\"$END\"}" | jq -r .bill_id)
+echo "bill $BILL"
 
 # Add a charge and a refund (amounts are int64 micros: 1 USD = 1,000,000).
-curl -s -X POST $B/bills/$BILL/line-items -H 'Idempotency-Key: li-1' \
-  -d '{"transaction_id":"11111111-1111-4111-8111-111111111111","transaction_type":"CHARGE",
-       "amount_micros":1500000,"currency":"USD","description":"wire fee"}'
-curl -s -X POST $B/bills/$BILL/line-items -H 'Idempotency-Key: li-2' \
-  -d '{"transaction_id":"33333333-3333-4333-8333-333333333333","transaction_type":"REFUND",
-       "amount_micros":500000,"currency":"USD","description":"refund",
-       "refunded_transaction_id":"11111111-1111-4111-8111-111111111111"}'
+curl -s -X POST $B/bills/$BILL/line-items -H "Idempotency-Key: $KEY-li-1" \
+  -d "{\"transaction_id\":\"$TX1\",\"transaction_type\":\"CHARGE\",
+       \"amount_micros\":1500000,\"currency\":\"USD\",\"description\":\"wire fee\"}"
+curl -s -X POST $B/bills/$BILL/line-items -H "Idempotency-Key: $KEY-li-2" \
+  -d "{\"transaction_id\":\"$TX2\",\"transaction_type\":\"REFUND\",
+       \"amount_micros\":500000,\"currency\":\"USD\",\"description\":\"refund\",
+       \"refunded_transaction_id\":\"$TX1\"}"
 
-curl -s $B/bills/$BILL                       # open bill: line items and a total per currency
-curl -s -X POST $B/bills/$BILL/close         # 202 with the bill at close time
-curl -s $B/bills/$BILL                       # CLOSED, with invoice_id
+curl -s $B/bills/$BILL                            # OPEN: line items and a total per currency
+curl -s -X POST $B/bills/$BILL/close              # 202 with the bill at close time (CLOSING or CLOSED)
+sleep 2                                           # the workflow writes the invoice
+INVOICE=$(curl -s $B/bills/$BILL | jq -r .invoice_id)
+echo "invoice $INVOICE"
 curl -s "$B/bills?customer_id=acme&status=CLOSED"
 curl -s $B/invoices/$INVOICE
 ```
 
 | Endpoint | Success | Errors |
 |---|---|---|
-| `POST /bills` | 201 | 400 invalid, or key reused with a different body; 503 |
-| `POST /bills/:id/line-items` | 201 | 400; 404; 409 bill not open or transaction ID used; 503; 504 |
-| `POST /bills/:id/close` | 202 | 404; 503 |
-| `GET /bills/:id` | 200 | 404; 503 |
-| `GET /bills?customer_id=&status=` | 200 | 400; 503 |
-| `GET /invoices/:id` | 200 | 404; 503 |
+| `POST /bills` | 201 | 400 body not valid, or same key with a different period (FailedPrecondition); 503 Temporal or Postgres not available, or row OPEN and workflow not running (R24); 504 time limit |
+| `POST /bills/:id/line-items` | 201 | 400 body not valid, or same key with a different body; 404 no bill, or ID not a UUID; 409 bill not open, or transaction ID used; 503 Temporal or Postgres not available, or row OPEN and workflow not running; 504 time limit |
+| `POST /bills/:id/close` | 202 | 404 no bill, or ID not a UUID; 503 Temporal or Postgres not available, or row OPEN and workflow not running; 504 time limit |
+| `GET /bills/:id` | 200 | 404 no bill, or ID not a UUID; 503 Temporal or Postgres not available, or row OPEN and workflow not running; 504 time limit |
+| `GET /bills?customer_id=&status=` | 200 | 400 `customer_id` missing or `status` not OPEN/CLOSED; 503 Postgres not available |
+| `GET /invoices/:id` | 200 | 404 no invoice, or ID not a UUID; 503 Postgres not available |
+
+On 503 or 504, send the same request again with the same Idempotency-Key. A path ID is a UUID in any case; the API uses its lower-case form.
 
 ## Design in one screen
 
@@ -95,7 +106,7 @@ encore test ./...                  # adds the store and API tests against a real
 ```
 
 - `billing`: the workflow under Temporal's test environment. It covers multi-currency totals, negative totals, the period-end timer, close by signal, a late line item, an accepted update that finishes before the invoice, idempotency, transaction ID reuse on one bill and across bills, validation, overflow, and invoice save retries.
-- `fees`: the store (idempotent writes, reservations, invoice round trip) and the API with a fake Temporal client (error mapping, R21/R24 fallbacks, key reuse).
+- `fees`: the store (idempotent writes, concurrent reservations, invoice round trip) and the API with a fake Temporal client that gives the error types of the real SDK (503/504 mapping, R21/R22 create paths, R24 fallbacks, path ID case, key reuse).
 
 ## Not in scope
 

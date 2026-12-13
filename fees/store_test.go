@@ -2,6 +2,8 @@ package fees
 
 import (
 	"context"
+	"fmt"
+	"sync"
 	"testing"
 	"time"
 
@@ -40,6 +42,36 @@ func TestReserveTransaction(t *testing.T) {
 	require.NoError(t, s.ReserveTransaction(ctx, tx, b1))
 	require.NoError(t, s.ReserveTransaction(ctx, tx, b1), "a retry for the same bill succeeds")
 	require.ErrorIs(t, s.ReserveTransaction(ctx, tx, b2), billing.ErrTransactionExists)
+}
+
+// Concurrent reservations of one ID: exactly one bill wins, and no call
+// fails with an infrastructure error.
+func TestReserveTransactionConcurrent(t *testing.T) {
+	ctx, s := context.Background(), newStore()
+	for round := 0; round < 20; round++ {
+		tx := uuidFor(fmt.Sprintf("%s-tx-%d", t.Name(), round))
+		const n = 8
+		errsCh := make(chan error, n)
+		var wg sync.WaitGroup
+		for i := 0; i < n; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				errsCh <- s.ReserveTransaction(ctx, tx, uuidFor(fmt.Sprintf("%s-b-%d-%d", t.Name(), round, i)))
+			}(i)
+		}
+		wg.Wait()
+		close(errsCh)
+		won := 0
+		for err := range errsCh {
+			if err == nil {
+				won++
+				continue
+			}
+			require.ErrorIs(t, err, billing.ErrTransactionExists)
+		}
+		require.Equal(t, 1, won)
+	}
 }
 
 func TestSaveInvoiceIsIdempotentAndClosesRow(t *testing.T) {

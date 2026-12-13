@@ -9,6 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"encore.dev/beta/errs"
+	"encore.dev/rlog"
+
 	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
@@ -56,34 +59,39 @@ func (s *Service) CreateBill(ctx context.Context, p *CreateBillParams) (*Bill, e
 	}
 	billID := billing.NewBillID(p.CustomerID, p.IdempotencyKey)
 
-	// R21: a bill that exists is the answer, with no other check.
+	// R21: a bill that exists is the answer. The API does not apply R4 to it.
 	if row, found, err := s.store.getBill(ctx, billID); err != nil {
 		return nil, fromStore(err)
 	} else if found {
-		if row.PeriodStart != p.PeriodStart || row.PeriodEnd != p.PeriodEnd {
-			return nil, keyReused("this Idempotency-Key was used for a bill with a different period") // R12
-		}
-		return s.billCreated(ctx, row)
+		return s.existingBill(ctx, row, p)
 	}
 
 	if err := period.CheckNotEnded(s.now()); err != nil {
 		return nil, invalid(err.Error()) // R4
 	}
 
+	// R22. Without WorkflowExecutionErrorWhenAlreadyStarted the SDK hides
+	// AlreadyStarted and gives the run of the existing workflow, so a request
+	// could not know that a different request started it.
 	in := billing.WorkflowInput{BillID: billID, CustomerID: p.CustomerID, PeriodStart: p.PeriodStart, PeriodEnd: p.PeriodEnd}
 	tctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	_, err = s.temporal.ExecuteWorkflow(tctx, client.StartWorkflowOptions{
-		ID:                    billing.WorkflowID(billID),
-		TaskQueue:             billing.TaskQueue,
-		WorkflowIDReusePolicy: enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE, // R22
+		ID:                                       billing.WorkflowID(billID),
+		TaskQueue:                                billing.TaskQueue,
+		WorkflowIDReusePolicy:                    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+		WorkflowExecutionErrorWhenAlreadyStarted: true,
 	}, billing.BillWorkflow, in)
 	var started *serviceerror.WorkflowExecutionAlreadyStarted
-	if err != nil && !errors.As(err, &started) {
-		return nil, fromTemporal(err)
+	switch {
+	case errors.As(err, &started):
+		return s.createStartedElsewhere(ctx, billID, p)
+	case err != nil:
+		return nil, fromTemporal(tctx, err)
 	}
 
-	// The workflow writes this row too; the API writes it so a GET right
+	// This request started the workflow, so its body is the workflow input.
+	// The workflow writes the same row; the API writes it so that a GET right
 	// after the create finds the bill.
 	rec := billing.BillRecord{BillID: billID, CustomerID: p.CustomerID, PeriodStart: p.PeriodStart, PeriodEnd: p.PeriodEnd}
 	if err := s.store.RecordBillOpened(ctx, rec); err != nil {
@@ -93,27 +101,77 @@ func (s *Service) CreateBill(ctx context.Context, p *CreateBillParams) (*Bill, e
 	if err != nil {
 		return nil, fromStore(err)
 	}
-	// A concurrent create with the same key can have written the row first.
-	if row.PeriodStart != p.PeriodStart || row.PeriodEnd != p.PeriodEnd {
-		return nil, keyReused("this Idempotency-Key was used for a bill with a different period") // R12
-	}
-	return s.billCreated(ctx, row)
-}
-
-func (s *Service) billCreated(ctx context.Context, row billRow) (*Bill, error) {
-	if row.Status == billing.StatusClosed {
-		b, err := s.closedBill(ctx, row)
-		if err != nil {
-			return nil, err
-		}
-		b.HTTPStatus = http.StatusCreated
-		return b, nil
+	if !samePeriod(row, p) {
+		return nil, periodReused()
 	}
 	return &Bill{
 		HTTPStatus: http.StatusCreated, BillID: row.BillID, CustomerID: row.CustomerID,
 		PeriodStart: row.PeriodStart, PeriodEnd: row.PeriodEnd, Status: billing.StatusOpen,
 		LineItems: []billing.LineItem{}, Totals: []billing.Total{},
 	}, nil
+}
+
+// createStartedElsewhere is R22 when Temporal says that the workflow ID is
+// used: an earlier request with this key started the workflow. This request
+// must not write the row from its own body, because its period can be
+// different from the workflow input.
+func (s *Service) createStartedElsewhere(ctx context.Context, billID string, p *CreateBillParams) (*Bill, error) {
+	row, found, err := s.store.getBill(ctx, billID)
+	if err != nil {
+		return nil, fromStore(err)
+	}
+	if found {
+		return s.existingBill(ctx, row, p)
+	}
+
+	// No row yet: the workflow input is the truth. Any query failure
+	// (including "not found") gives 503 or 504, and the caller retries.
+	tctx, cancel := context.WithTimeout(ctx, s.timeout)
+	defer cancel()
+	state, running, err := s.query(tctx, billID)
+	if err != nil {
+		return nil, fromTemporal(tctx, err)
+	}
+	if !running {
+		// The workflow is complete, but the invoice write also writes the
+		// row. Only an operator can cause this.
+		rlog.Error("workflow is complete but the bill has no row", "bill_id", billID)
+		return nil, errs.B().Code(errs.Unavailable).Msg("bill " + billID + " has a complete workflow but no row; an operator must examine it").Err()
+	}
+	if state.PeriodStart != p.PeriodStart || state.PeriodEnd != p.PeriodEnd {
+		return nil, periodReused()
+	}
+	rec := billing.BillRecord{BillID: billID, CustomerID: state.CustomerID, PeriodStart: state.PeriodStart, PeriodEnd: state.PeriodEnd}
+	if err := s.store.RecordBillOpened(ctx, rec); err != nil {
+		return nil, fromStore(err)
+	}
+	if row, found, err = s.store.getBill(ctx, billID); err != nil || !found {
+		return nil, fromStore(errors.Join(err, errors.New("bill row missing after insert")))
+	}
+	return s.existingBill(ctx, row, p)
+}
+
+// existingBill answers a create for a bill that has a row (R21): 400 if the
+// period is different (R12), else 201 with the bill's current state, as
+// GET /bills/:id gives it (so a CLOSING bill shows as CLOSING).
+func (s *Service) existingBill(ctx context.Context, row billRow, p *CreateBillParams) (*Bill, error) {
+	if !samePeriod(row, p) {
+		return nil, periodReused()
+	}
+	b, err := s.billFromRow(ctx, row)
+	if err != nil {
+		return nil, err
+	}
+	b.HTTPStatus = http.StatusCreated
+	return b, nil
+}
+
+func samePeriod(row billRow, p *CreateBillParams) bool {
+	return row.PeriodStart == p.PeriodStart && row.PeriodEnd == p.PeriodEnd
+}
+
+func periodReused() error {
+	return keyReused("this Idempotency-Key was used for a bill with a different period") // R12
 }
 
 // AddLineItemParams adds a line item.
@@ -147,18 +205,28 @@ func lineItemResponse(li billing.LineItem) *LineItem {
 		AddedAt: li.AddedAt}
 }
 
-// validID: bill and invoice IDs are UUIDs. Any other ID cannot exist.
-func validID(id string) bool {
-	_, err := uuid.Parse(id)
-	return err == nil && len(id) == 36
+// canonicalID gives the one spelling of a path ID (R28). Bill and invoice
+// IDs are UUIDs in lower case; Postgres ignores case but Temporal workflow
+// IDs do not, so "bill-ABC…" is not "bill-abc…". ok=false means the ID is
+// not a UUID, so it cannot exist.
+func canonicalID(id string) (string, bool) {
+	if len(id) != 36 {
+		return "", false
+	}
+	u, err := uuid.Parse(id)
+	if err != nil {
+		return "", false
+	}
+	return u.String(), true
 }
 
 // AddLineItem adds a charge or a refund with the add-line-item update (R7).
 //
 //encore:api public method=POST path=/bills/:id/line-items
 func (s *Service) AddLineItem(ctx context.Context, id string, p *AddLineItemParams) (*LineItem, error) {
-	if !validID(id) {
-		return nil, notFound("bill " + id + " does not exist")
+	id, ok := canonicalID(id)
+	if !ok {
+		return nil, notFound("bill does not exist: the ID is not a UUID")
 	}
 	req := billing.AddLineItemRequest{
 		IdempotencyKey: p.IdempotencyKey, TransactionID: p.TransactionID, TransactionType: p.TransactionType,
@@ -177,7 +245,7 @@ func (s *Service) AddLineItem(ctx context.Context, id string, p *AddLineItemPara
 			return nil, apiErr
 		}
 		if !isGone(err) {
-			return nil, fromTemporal(err)
+			return nil, fromTemporal(tctx, err)
 		}
 		// R24: no running workflow. Postgres says what happened.
 		if item, err = s.lineItemOfClosedBill(ctx, id, req.IdempotencyKey); err != nil {
@@ -214,7 +282,7 @@ func (s *Service) lineItemOfClosedBill(ctx context.Context, billID, key string) 
 	case !found:
 		return billing.LineItem{}, notFound("bill " + billID + " does not exist")
 	case row.Status != billing.StatusClosed:
-		return billing.LineItem{}, fromTemporal(errors.New("the workflow of an open bill was not found"))
+		return billing.LineItem{}, inconsistent(billID)
 	}
 	item, found, err := s.store.findInvoiceLineItem(ctx, row.InvoiceID, key)
 	if err != nil {
@@ -227,22 +295,25 @@ func (s *Service) lineItemOfClosedBill(ctx context.Context, billID, key string) 
 }
 
 // sameLineItem reports whether item was made from a request with this body.
+// The workflow and Postgres keep transaction IDs in lower case, so the
+// request's IDs are put in lower case before the compare.
 func sameLineItem(item billing.LineItem, req billing.AddLineItemRequest) bool {
-	return strings.EqualFold(item.TransactionID, req.TransactionID) &&
+	return item.TransactionID == strings.ToLower(req.TransactionID) &&
 		item.TransactionType == req.TransactionType &&
 		item.AmountMicros == req.AmountMicros &&
 		item.Currency == req.Currency &&
 		item.Description == req.Description &&
-		strings.EqualFold(item.RefundedTransactionID, req.RefundedTransactionID)
+		item.RefundedTransactionID == strings.ToLower(req.RefundedTransactionID)
 }
 
 // CloseBill sends the close-bill signal (R6) and gives the bill at the time
-// of the close (R20). The invoice has the final totals.
+// of the close (R19). The invoice has the final totals.
 //
 //encore:api public method=POST path=/bills/:id/close
 func (s *Service) CloseBill(ctx context.Context, id string) (*Bill, error) {
-	if !validID(id) {
-		return nil, notFound("bill " + id + " does not exist")
+	id, ok := canonicalID(id)
+	if !ok {
+		return nil, notFound("bill does not exist: the ID is not a UUID")
 	}
 	row, found, err := s.store.getBill(ctx, id)
 	if err != nil {
@@ -254,11 +325,13 @@ func (s *Service) CloseBill(ctx context.Context, id string) (*Bill, error) {
 	if row.Status == billing.StatusOpen {
 		tctx, cancel := context.WithTimeout(ctx, s.timeout)
 		defer cancel()
-		if err := s.temporal.SignalWorkflow(tctx, billing.WorkflowID(id), "", billing.SignalCloseBill, nil); err != nil && !isGone(err) {
-			return nil, fromTemporal(err)
+		err := s.temporal.SignalWorkflow(tctx, billing.WorkflowID(id), "", billing.SignalCloseBill, nil)
+		if err != nil && !isGone(err) {
+			return nil, fromTemporal(tctx, err)
 		}
+		// Not found: the bill closed, or R24. billFromRow tells which.
 	}
-	b, err := s.getBill(ctx, id)
+	b, err := s.billFromRow(ctx, row)
 	if err != nil {
 		return nil, err
 	}
@@ -270,12 +343,9 @@ func (s *Service) CloseBill(ctx context.Context, id string) (*Bill, error) {
 //
 //encore:api public method=GET path=/bills/:id
 func (s *Service) GetBill(ctx context.Context, id string) (*Bill, error) {
-	return s.getBill(ctx, id)
-}
-
-func (s *Service) getBill(ctx context.Context, id string) (*Bill, error) {
-	if !validID(id) {
-		return nil, notFound("bill " + id + " does not exist")
+	id, ok := canonicalID(id)
+	if !ok {
+		return nil, notFound("bill does not exist: the ID is not a UUID")
 	}
 	row, found, err := s.store.getBill(ctx, id)
 	if err != nil {
@@ -284,31 +354,50 @@ func (s *Service) getBill(ctx context.Context, id string) (*Bill, error) {
 	if !found {
 		return nil, notFound("bill " + id + " does not exist")
 	}
+	return s.billFromRow(ctx, row)
+}
+
+// query sends the get-bill query to a running workflow. running=false means
+// the workflow is complete (it closed, or an operator terminated it): Temporal
+// rejects the query, because a complete workflow still answers queries with
+// its last state, and a terminated bill would show as OPEN.
+func (s *Service) query(tctx context.Context, billID string) (state billing.BillState, running bool, err error) {
+	resp, err := s.temporal.QueryWorkflowWithOptions(tctx, &client.QueryWorkflowWithOptionsRequest{
+		WorkflowID:           billing.WorkflowID(billID),
+		QueryType:            billing.QueryGetBill,
+		QueryRejectCondition: enums.QUERY_REJECT_CONDITION_NOT_OPEN,
+	})
+	if err != nil {
+		return state, false, err
+	}
+	if resp.QueryRejected != nil {
+		return state, false, nil
+	}
+	return state, true, resp.QueryResult.Get(&state)
+}
+
+// billFromRow gives the bill as R18 says: a CLOSED row from the invoice, an
+// OPEN row from the workflow. A row that was OPEN is read again if the
+// workflow is gone or CLOSED.
+func (s *Service) billFromRow(ctx context.Context, row billRow) (*Bill, error) {
 	if row.Status == billing.StatusClosed {
 		return s.closedBill(ctx, row)
 	}
 
 	tctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	v, err := s.temporal.QueryWorkflow(tctx, billing.WorkflowID(id), "", billing.QueryGetBill)
-	var state billing.BillState
-	if err == nil {
-		err = v.Get(&state)
+	state, running, err := s.query(tctx, row.BillID)
+	if err != nil && !isGone(err) {
+		return nil, fromTemporal(tctx, err)
 	}
-	if err != nil {
-		if !isGone(err) {
-			return nil, fromTemporal(err)
-		}
-		state.Status = billing.StatusClosed
-	}
-	if state.Status == billing.StatusClosed {
-		// The bill closed after the first read. Postgres has the invoice.
-		row, _, err := s.store.getBill(ctx, id)
+	if !running || state.Status == billing.StatusClosed {
+		// The bill closed after the first read, or R24. Postgres tells.
+		row, _, err := s.store.getBill(ctx, row.BillID)
 		if err != nil {
 			return nil, fromStore(err)
 		}
 		if row.Status != billing.StatusClosed {
-			return nil, fromTemporal(errors.New("the workflow of an open bill was not found"))
+			return nil, inconsistent(row.BillID) // R24
 		}
 		return s.closedBill(ctx, row)
 	}
@@ -382,8 +471,9 @@ func (s *Service) ListBills(ctx context.Context, p *ListBillsParams) (*BillList,
 //
 //encore:api public method=GET path=/invoices/:id
 func (s *Service) GetInvoice(ctx context.Context, id string) (*billing.Invoice, error) {
-	if !validID(id) {
-		return nil, notFound("invoice " + id + " does not exist")
+	id, ok := canonicalID(id)
+	if !ok {
+		return nil, notFound("invoice does not exist: the ID is not a UUID")
 	}
 	inv, found, err := s.store.getInvoice(ctx, id)
 	if err != nil {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 
@@ -88,6 +89,7 @@ func newEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *fakeStore) {
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	env.SetStartTime(start)
+	env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: WorkflowID(input().BillID)})
 	store := newFakeStore()
 	env.RegisterWorkflow(BillWorkflow)
 	env.RegisterActivity(&Activities{Store: store})
@@ -498,12 +500,26 @@ func TestBadPeriodFailsWorkflow(t *testing.T) {
 	require.Empty(t, store.opened)
 }
 
+// R1: a workflow whose ID is not its bill_id fails at once and writes nothing.
+func TestWrongWorkflowIDFailsWorkflow(t *testing.T) {
+	for _, id := range []string{"bill-b1", "b2", "B1"} {
+		t.Run(id, func(t *testing.T) {
+			env, store := newEnv(t)
+			env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: id})
+			env.ExecuteWorkflow(BillWorkflow, input())
+			require.True(t, env.IsWorkflowCompleted())
+			require.Equal(t, ErrTypeInvalidArgument, errType(env.GetWorkflowError()))
+			require.Empty(t, store.opened)
+		})
+	}
+}
+
 func TestIDsAreStable(t *testing.T) {
 	require.Equal(t, NewBillID("c1", "k1"), NewBillID("c1", "k1"))
 	require.NotEqual(t, NewBillID("c1", "k1"), NewBillID("c1", "k2"))
 	require.NotEqual(t, NewBillID("a/b", "c"), NewBillID("a", "b/c"))
 	require.NotEqual(t, InvoiceID("b1"), InvoiceID("b2"))
-	require.Equal(t, "bill-b1", WorkflowID("b1"))
+	require.Equal(t, "b1", WorkflowID("b1"))
 }
 
 func TestParsePeriod(t *testing.T) {

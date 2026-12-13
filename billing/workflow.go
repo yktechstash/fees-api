@@ -49,6 +49,13 @@ var activityOptions = workflow.ActivityOptions{
 //     RecordBillOpened. Then it makes the Invoice and saves it (SaveInvoice).
 //     The Invoice is the result.
 func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
+	// R1: the workflow ID is the Bill ID. Check it before any write, so a
+	// workflow under another ID leaves no Bill row the API cannot reach.
+	if id := workflow.GetInfo(ctx).WorkflowExecution.ID; id != WorkflowID(in.BillID) {
+		return nil, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("workflow ID %q must be the bill_id %q", id, in.BillID), ErrTypeInvalidArgument, nil)
+	}
+
 	period, err := ParsePeriod(in.PeriodStart, in.PeriodEnd)
 	if err != nil {
 		return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrTypeInvalidArgument, nil)

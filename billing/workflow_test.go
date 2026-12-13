@@ -74,6 +74,7 @@ func (s *fakeStore) SaveInvoice(_ context.Context, inv Invoice) error {
 var start = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
 const (
+	b1  = "b1b1b1b1-0000-4000-8000-000000000001"
 	tx1 = "11111111-1111-4111-8111-111111111111"
 	tx2 = "22222222-2222-4222-8222-222222222222"
 	tx3 = "33333333-3333-4333-8333-333333333333"
@@ -81,7 +82,7 @@ const (
 )
 
 func input() WorkflowInput {
-	return WorkflowInput{BillID: "b1", CustomerID: "c1", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31"}
+	return WorkflowInput{BillID: b1, CustomerID: "c1", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31"}
 }
 
 func newEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *fakeStore) {
@@ -195,7 +196,7 @@ func TestMultiCurrencyTotalsAndPeriodEndClose(t *testing.T) {
 	require.Len(t, inv.LineItems, 4)
 	require.Equal(t, ClosePeriodEnded, inv.CloseReason)
 	require.Equal(t, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC), inv.ClosedAt)
-	require.Equal(t, InvoiceID("b1"), inv.InvoiceID)
+	require.Equal(t, InvoiceID(b1), inv.InvoiceID)
 	require.Equal(t, tx1, inv.LineItems[2].RefundedTransactionID)
 
 	require.Len(t, store.opened, 1)
@@ -235,7 +236,7 @@ func TestCloseRequestThenLateLineItem(t *testing.T) {
 func TestAcceptedUpdateFinishesBeforeInvoice(t *testing.T) {
 	env, _ := newEnv(t)
 	var r result
-	env.OnActivity((&Activities{}).ReserveTransaction, mock.Anything, tx1, "b1").After(time.Hour).Return(nil)
+	env.OnActivity((&Activities{}).ReserveTransaction, mock.Anything, tx1, b1).After(time.Hour).Return(nil)
 	at(env, time.Minute, func() { update(env, charge("k1", tx1, 7, money.USD), &r) })
 	at(env, 2*time.Minute, func() { env.SignalWorkflow(SignalCloseBill, nil) })
 
@@ -500,13 +501,25 @@ func TestBadPeriodFailsWorkflow(t *testing.T) {
 	require.Empty(t, store.opened)
 }
 
-// R1: a workflow whose ID is not its bill_id fails at once and writes nothing.
+// R1: a workflow whose bill_id is not a lower-case UUID, or whose ID is not
+// its bill_id, fails at once and writes nothing.
 func TestWrongWorkflowIDFailsWorkflow(t *testing.T) {
-	for _, id := range []string{"bill-b1", "b2", "B1"} {
-		t.Run(id, func(t *testing.T) {
+	upper := strings.ToUpper(b1)
+	cases := []struct{ name, wfID, billID string }{
+		{"prefixed ID", "bill-" + b1, b1},
+		{"other bill", "b2b2b2b2-0000-4000-8000-000000000002", b1},
+		{"ID in upper case", upper, b1},
+		{"upper-case UUID as both", upper, upper},
+		{"non-UUID as both", "b1", "b1"},
+		{"braced UUID as both", "{" + b1 + "}", "{" + b1 + "}"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
 			env, store := newEnv(t)
-			env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: id})
-			env.ExecuteWorkflow(BillWorkflow, input())
+			env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: c.wfID})
+			in := input()
+			in.BillID = c.billID
+			env.ExecuteWorkflow(BillWorkflow, in)
 			require.True(t, env.IsWorkflowCompleted())
 			require.Equal(t, ErrTypeInvalidArgument, errType(env.GetWorkflowError()))
 			require.Empty(t, store.opened)
@@ -519,7 +532,9 @@ func TestIDsAreStable(t *testing.T) {
 	require.NotEqual(t, NewBillID("c1", "k1"), NewBillID("c1", "k2"))
 	require.NotEqual(t, NewBillID("a/b", "c"), NewBillID("a", "b/c"))
 	require.NotEqual(t, InvoiceID("b1"), InvoiceID("b2"))
-	require.Equal(t, "b1", WorkflowID("b1"))
+	require.Equal(t, b1, WorkflowID(b1))
+	require.True(t, IsCanonicalID(b1))
+	require.False(t, IsCanonicalID(strings.ToUpper(b1)))
 }
 
 func TestParsePeriod(t *testing.T) {

@@ -207,7 +207,7 @@ func lineItemResponse(li billing.LineItem) *LineItem {
 
 // canonicalID gives the one spelling of a path ID (R28). Bill and invoice
 // IDs are UUIDs in lower case; Postgres ignores case but Temporal workflow
-// IDs do not, so "bill-ABC…" is not "bill-abc…". ok=false means the ID is
+// IDs do not, so "ABC…" is not "abc…". ok=false means the ID is
 // not a UUID, so it cannot exist.
 func canonicalID(id string) (string, bool) {
 	if len(id) != 36 {

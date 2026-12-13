@@ -1,0 +1,241 @@
+package billing
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"encore.app/money"
+)
+
+// Status is the lifecycle state of a Bill.
+type Status string
+
+const (
+	// StatusOpen: the Bill accepts Line Items.
+	StatusOpen Status = "OPEN"
+	// StatusClosing: the Bill rejects new Line Items and is making its Invoice.
+	StatusClosing Status = "CLOSING"
+	// StatusClosed: the Invoice is saved. Nothing on the Bill changes again.
+	StatusClosed Status = "CLOSED"
+)
+
+// Valid reports whether s is a known Status.
+func (s Status) Valid() bool {
+	return s == StatusOpen || s == StatusClosing || s == StatusClosed
+}
+
+// CloseReason records what closed a Bill.
+type CloseReason string
+
+const (
+	// ClosePeriodEnded: the timer at the end of the Billing Period fired (R5).
+	ClosePeriodEnded CloseReason = "PERIOD_ENDED"
+	// CloseRequested: the caller sent a close request (R6).
+	CloseRequested CloseReason = "REQUESTED"
+)
+
+// TransactionType says whether a Line Item adds to or removes from a total.
+type TransactionType string
+
+const (
+	Charge TransactionType = "CHARGE"
+	Refund TransactionType = "REFUND"
+)
+
+// DateLayout is the only date format the API accepts and returns (R4).
+const DateLayout = "2006-01-02"
+
+// uuidNamespace scopes the name-based UUIDs this package makes.
+var uuidNamespace = uuid.MustParse("6f1c3f0e-5b8e-4a55-9a52-6c7d0b3e9a10")
+
+// NewBillID makes the Bill ID from the customer ID and the create request's
+// Idempotency Key, so a retried create finds the same Bill (R2).
+func NewBillID(customerID, idempotencyKey string) string {
+	// Length-prefix the customer ID so ("a/b","c") and ("a","b/c") differ.
+	name := fmt.Sprintf("bill:%d:%s:%s", len(customerID), customerID, idempotencyKey)
+	return uuid.NewSHA1(uuidNamespace, []byte(name)).String()
+}
+
+// InvoiceID makes the Invoice ID from the Bill ID, so a retried save writes
+// the same Invoice (R16).
+func InvoiceID(billID string) string {
+	return uuid.NewSHA1(uuidNamespace, []byte("invoice:"+billID)).String()
+}
+
+// WorkflowID is the Temporal workflow ID of a Bill (R1).
+func WorkflowID(billID string) string { return "bill-" + billID }
+
+// Period is a Billing Period: two calendar dates, both included.
+type Period struct {
+	Start time.Time // 00:00 UTC on the first day
+	End   time.Time // 00:00 UTC on the last day
+}
+
+// ParsePeriod parses a Billing Period and checks that End is not before
+// Start (R4).
+func ParsePeriod(start, end string) (Period, error) {
+	s, err := time.Parse(DateLayout, start)
+	if err != nil {
+		return Period{}, fmt.Errorf("period_start must be YYYY-MM-DD: %q", start)
+	}
+	e, err := time.Parse(DateLayout, end)
+	if err != nil {
+		return Period{}, fmt.Errorf("period_end must be YYYY-MM-DD: %q", end)
+	}
+	if e.Before(s) {
+		return Period{}, errors.New("period_end must not be before period_start")
+	}
+	return Period{Start: s, End: e}, nil
+}
+
+// CheckNotEnded returns an error if the last day of p is before the UTC date
+// of now (R4). The API calls it when a Bill is created.
+func (p Period) CheckNotEnded(now time.Time) error {
+	u := now.UTC()
+	today := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
+	if p.End.Before(today) {
+		return errors.New("period_end must not be before today")
+	}
+	return nil
+}
+
+// CloseAt is when the period-end timer closes the Bill: 00:00 UTC on the day
+// after the last day (R5).
+func (p Period) CloseAt() time.Time { return p.End.AddDate(0, 0, 1) }
+
+// WorkflowInput starts a Bill workflow.
+type WorkflowInput struct {
+	BillID      string `json:"bill_id"`
+	CustomerID  string `json:"customer_id"`
+	PeriodStart string `json:"period_start"`
+	PeriodEnd   string `json:"period_end"`
+}
+
+// LineItem is one entry on a Bill.
+type LineItem struct {
+	// IdempotencyKey is the key of the request that added the Line Item. The
+	// API uses it to answer a retry after the Bill closed (R12).
+	IdempotencyKey        string          `json:"idempotency_key"`
+	TransactionID         string          `json:"transaction_id"`
+	TransactionType       TransactionType `json:"transaction_type"`
+	AmountMicros          money.Micros    `json:"amount_micros"`
+	Currency              money.Currency  `json:"currency"`
+	Description           string          `json:"description"`
+	RefundedTransactionID string          `json:"refunded_transaction_id,omitempty"`
+	AddedAt               time.Time       `json:"added_at"`
+}
+
+// AddLineItemRequest is the payload of the add-line-item update. The
+// Idempotency Key is also the Temporal update ID (R12).
+type AddLineItemRequest struct {
+	IdempotencyKey        string          `json:"idempotency_key"`
+	TransactionID         string          `json:"transaction_id"`
+	TransactionType       TransactionType `json:"transaction_type"`
+	AmountMicros          money.Micros    `json:"amount_micros"`
+	Currency              money.Currency  `json:"currency"`
+	Description           string          `json:"description"`
+	RefundedTransactionID string          `json:"refunded_transaction_id,omitempty"`
+}
+
+// Validate checks the shape of the request (R3, R9, R10). It does not look
+// at the Bill.
+func (r AddLineItemRequest) Validate() error {
+	switch {
+	case strings.TrimSpace(r.IdempotencyKey) == "":
+		return errors.New("idempotency key is required")
+	case !isUUID(r.TransactionID):
+		return errors.New("transaction_id must be a UUID")
+	case r.TransactionType != Charge && r.TransactionType != Refund:
+		return fmt.Errorf("transaction_type must be CHARGE or REFUND, not %q", r.TransactionType)
+	case r.AmountMicros <= 0:
+		return errors.New("amount_micros must be positive")
+	case !r.Currency.Valid():
+		return fmt.Errorf("currency must be GEL or USD, not %q", r.Currency)
+	case strings.TrimSpace(r.Description) == "":
+		return errors.New("description is required")
+	}
+	if r.TransactionType == Refund {
+		if !isUUID(r.RefundedTransactionID) {
+			return errors.New("a REFUND must have a refunded_transaction_id that is a UUID")
+		}
+		if strings.EqualFold(r.RefundedTransactionID, r.TransactionID) {
+			return errors.New("refunded_transaction_id must differ from transaction_id")
+		}
+	} else if r.RefundedTransactionID != "" {
+		return errors.New("a CHARGE must not have a refunded_transaction_id")
+	}
+	return nil
+}
+
+func isUUID(s string) bool {
+	_, err := uuid.Parse(s)
+	return err == nil && len(s) == 36
+}
+
+// normalizeUUID gives one spelling per UUID, so "ABC..." and "abc..." are the
+// same Transaction ID (R11).
+func normalizeUUID(s string) string { return strings.ToLower(s) }
+
+// Total is the net amount in one currency.
+type Total struct {
+	Currency     money.Currency `json:"currency"`
+	AmountMicros money.Micros   `json:"amount_micros"`
+}
+
+// sortedTotals turns a Totals map into a list in a fixed order.
+func sortedTotals(t money.Totals) []Total {
+	out := make([]Total, 0, len(t))
+	for c, m := range t {
+		out = append(out, Total{Currency: c, AmountMicros: m})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Currency < out[j].Currency })
+	return out
+}
+
+// applyLineItem adds or removes a Line Item's amount in t (R13). It returns
+// money.ErrOverflow if the total leaves the int64 range (R14).
+func applyLineItem(t money.Totals, typ TransactionType, c money.Currency, m money.Micros) error {
+	if typ == Refund {
+		return t.Sub(c, m)
+	}
+	return t.Add(c, m)
+}
+
+// BillState is the Bill as the get-bill query returns it.
+type BillState struct {
+	BillID      string      `json:"bill_id"`
+	CustomerID  string      `json:"customer_id"`
+	PeriodStart string      `json:"period_start"`
+	PeriodEnd   string      `json:"period_end"`
+	Status      Status      `json:"status"`
+	LineItems   []LineItem  `json:"line_items"`
+	Totals      []Total     `json:"totals"`
+	CloseReason CloseReason `json:"close_reason,omitempty"`
+	InvoiceID   string      `json:"invoice_id,omitempty"`
+}
+
+// BillRecord is the index row the workflow writes when the Bill opens.
+type BillRecord struct {
+	BillID      string `json:"bill_id"`
+	CustomerID  string `json:"customer_id"`
+	PeriodStart string `json:"period_start"`
+	PeriodEnd   string `json:"period_end"`
+}
+
+// Invoice is the final statement of a closed Bill. Nothing changes it.
+type Invoice struct {
+	InvoiceID   string      `json:"invoice_id"`
+	BillID      string      `json:"bill_id"`
+	CustomerID  string      `json:"customer_id"`
+	PeriodStart string      `json:"period_start"`
+	PeriodEnd   string      `json:"period_end"`
+	LineItems   []LineItem  `json:"line_items"`
+	Totals      []Total     `json:"totals"`
+	CloseReason CloseReason `json:"close_reason"`
+	ClosedAt    time.Time   `json:"closed_at"`
+}

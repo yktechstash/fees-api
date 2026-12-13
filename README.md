@@ -10,11 +10,14 @@ A fees API built with [Encore](https://encore.dev) and [Temporal](https://tempor
 You need Go 1.24, Docker (Encore runs Postgres in it), the [Encore CLI v1](https://encore.dev/docs/install) and the [Temporal CLI](https://docs.temporal.io/cli).
 
 ```sh
-temporal server start-dev          # Temporal on localhost:7233, UI on http://localhost:8233
-encore run                         # API on http://localhost:4000
+mkdir -p .temporal
+temporal server start-dev --db-filename .temporal/fees.db   # Temporal on localhost:7233, UI on http://localhost:8233
+encore run                                                  # API on http://localhost:4000
 ```
 
 Set `TEMPORAL_ADDRESS` to use another Temporal server.
+
+**Always pass `--db-filename`.** Without it the dev server keeps every workflow in memory, and a restart deletes them. The Postgres rows stay, so every open bill then answers 503 (R24: OPEN row, no running workflow). With the file, Temporal and Postgres (a Docker volume that Encore keeps) both survive restarts and crashes. Stop both and start them again: open bills, their line items, pending close signals and period-end timers are all still there. To start from nothing, delete `.temporal/` and run `encore db reset fees`.
 
 ### Why not Temporalite?
 

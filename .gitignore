@@ -7,3 +7,4 @@ encore.gen.cue
 coverage.out
 /.encore
 /encore.gen
+/.temporal/

@@ -17,7 +17,7 @@ encore run                                                  # API on http://loca
 
 Set `TEMPORAL_ADDRESS` to use another Temporal server.
 
-**Always pass `--db-filename`.** Without it the dev server keeps every workflow in memory, and a restart deletes them. The Postgres rows stay, so every open bill then answers 503 (R24: OPEN row, no running workflow). With the file, Temporal and Postgres (a Docker volume that Encore keeps) both survive restarts and crashes. Stop both and start them again: open bills, their line items, pending close signals and period-end timers are all still there. To start from nothing, delete `.temporal/` and run `encore db reset fees`.
+**Always pass `--db-filename`.** Without it the dev server keeps every workflow in memory, and a restart deletes them. The Postgres rows stay, so every open bill then answers 503 (R24: OPEN row, no running workflow). With the file, Temporal and Postgres (a Docker volume that Encore keeps) both survive restarts and crashes. Stop both and start them again: open bills, their line items, pending close signals and period-end timers are all still there. To start from nothing: stop Temporal, delete `.temporal/`, run `encore db reset fees`, then run the commands above again.
 
 ### Why not Temporalite?
 

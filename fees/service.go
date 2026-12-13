@@ -45,7 +45,7 @@ func temporalAddress() string {
 func initService() (*Service, error) {
 	c, err := client.Dial(client.Options{HostPort: temporalAddress(), Namespace: "default"})
 	if err != nil {
-		return nil, fmt.Errorf("connect to Temporal at %s (start it with `temporal server start-dev`): %w", temporalAddress(), err)
+		return nil, fmt.Errorf("connect to Temporal at %s (start it with `mkdir -p .temporal && temporal server start-dev --db-filename .temporal/fees.db`): %w", temporalAddress(), err)
 	}
 	store := &Store{db: db}
 	w := worker.New(c, billing.TaskQueue, worker.Options{})

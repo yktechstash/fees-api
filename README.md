@@ -91,7 +91,7 @@ Some events must end a cycle before its date: the account closes, the customer l
 `period_end` must not be before today (R4). A bill for a finished period could never accept line items, because its timer would close it at once. `period_start` can be in the past, for example for a customer who joins in the middle of a cycle.
 
 **5. The system does not open the next bill automatically.**
-The brief says: "For each of our customers, each month we will start a bill and add items to the bill before finally signalling that the end of the month has been reached and we now want to collect the money." We read "we" as Pave's calling service. The same sentence gives the end-of-month signal to the caller; assumption 2 says how we handle that part. That service knows each customer's billing day, plan and status, and it calls `POST /bills` for each new period. When a bill closes, nothing opens the next one. A customer that has left does not get a new bill by mistake. A customer can also have more than one open bill for the same dates, for example if the calling service bills two fee types separately.
+The brief says: "For each of our customers, each month we will start a bill and add items to the bill before finally signalling that the end of the month has been reached and we now want to collect the money." We read "we" as Pave's calling service. The same sentence gives the end-of-month signal to the caller; assumption 2 says how we handle that part. The calling service knows each customer's billing day, plan and status, and it calls `POST /bills` for each new period. When a bill closes, nothing opens the next one. A customer that has left does not get a new bill by mistake. A customer can also have more than one open bill for the same dates, for example if the calling service bills two fee types separately.
 
 ### Line items
 
@@ -128,7 +128,7 @@ The system does not check it against a customer registry. The caller owns custom
 Each create and add needs an `Idempotency-Key` (R3, R12). A create retry finds the same bill (R21, R22), and the invoice is written once (R16). A close needs no key, because a second close changes nothing (R19). Every Postgres write is idempotent. See [Idempotency](#idempotency).
 
 **16. The API refuses rather than guess (consistency before availability).**
-A billing system must not show a wrong total. If Temporal or Postgres cannot answer, the API gives 503 or 504, and the caller retries (R24). Closed bills and invoices come from Postgres, so they stay readable while Temporal is down (R18).
+A billing system must not show a wrong total. If Temporal or Postgres cannot answer, the API gives 503 or 504, and the caller retries (R24 for Temporal; for Postgres, see the spec's failure table). Closed bills and invoices come from Postgres, so they stay readable while Temporal is down (R18).
 
 **17. The local Temporal server is the Temporal CLI dev server, not Temporalite.**
 Temporalite's last release does not have workflow updates, and assumption 10 needs them (R27). See [Why not Temporalite?](#why-not-temporalite).

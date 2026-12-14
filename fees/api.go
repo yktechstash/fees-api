@@ -29,10 +29,50 @@ type Bill struct {
 	PeriodStart string              `json:"period_start"`
 	PeriodEnd   string              `json:"period_end"`
 	Status      billing.Status      `json:"status"`
-	LineItems   []billing.LineItem  `json:"line_items"`
+	LineItems   []Item              `json:"line_items"`
 	Totals      []billing.Total     `json:"totals"`
 	CloseReason billing.CloseReason `json:"close_reason,omitempty"`
 	InvoiceID   string              `json:"invoice_id,omitempty"`
+}
+
+// Item is a line item as the API shows it. The Idempotency-Key is a request
+// header only: the workflow and the invoice keep it to answer retries (R12),
+// but no response body carries it.
+type Item struct {
+	TransactionID         string                  `json:"transaction_id"`
+	TransactionType       billing.TransactionType `json:"transaction_type"`
+	AmountMicros          money.Micros            `json:"amount_micros"`
+	Currency              money.Currency          `json:"currency"`
+	Description           string                  `json:"description"`
+	RefundedTransactionID string                  `json:"refunded_transaction_id,omitempty"`
+	AddedAt               time.Time               `json:"added_at"`
+}
+
+func toItem(li billing.LineItem) Item {
+	return Item{TransactionID: li.TransactionID, TransactionType: li.TransactionType, AmountMicros: li.AmountMicros,
+		Currency: li.Currency, Description: li.Description, RefundedTransactionID: li.RefundedTransactionID,
+		AddedAt: li.AddedAt}
+}
+
+func toItems(ls []billing.LineItem) []Item {
+	out := make([]Item, 0, len(ls))
+	for _, li := range ls {
+		out = append(out, toItem(li))
+	}
+	return out
+}
+
+// Invoice is an invoice as the API shows it.
+type Invoice struct {
+	InvoiceID   string              `json:"invoice_id"`
+	BillID      string              `json:"bill_id"`
+	CustomerID  string              `json:"customer_id"`
+	PeriodStart string              `json:"period_start"`
+	PeriodEnd   string              `json:"period_end"`
+	LineItems   []Item              `json:"line_items"`
+	Totals      []billing.Total     `json:"totals"`
+	CloseReason billing.CloseReason `json:"close_reason"`
+	ClosedAt    time.Time           `json:"closed_at"`
 }
 
 // CreateBillParams opens a bill.
@@ -107,7 +147,7 @@ func (s *Service) CreateBill(ctx context.Context, p *CreateBillParams) (*Bill, e
 	return &Bill{
 		HTTPStatus: http.StatusCreated, BillID: row.BillID, CustomerID: row.CustomerID,
 		PeriodStart: row.PeriodStart, PeriodEnd: row.PeriodEnd, Status: billing.StatusOpen,
-		LineItems: []billing.LineItem{}, Totals: []billing.Total{},
+		LineItems: []Item{}, Totals: []billing.Total{},
 	}, nil
 }
 
@@ -185,10 +225,9 @@ type AddLineItemParams struct {
 	RefundedTransactionID string                  `json:"refunded_transaction_id,omitempty"`
 }
 
-// LineItem is the response of AddLineItem.
+// LineItem is the response of AddLineItem: an Item with its HTTP status.
 type LineItem struct {
 	HTTPStatus            int                     `json:"-" encore:"httpstatus"`
-	IdempotencyKey        string                  `json:"idempotency_key"`
 	TransactionID         string                  `json:"transaction_id"`
 	TransactionType       billing.TransactionType `json:"transaction_type"`
 	AmountMicros          money.Micros            `json:"amount_micros"`
@@ -199,7 +238,7 @@ type LineItem struct {
 }
 
 func lineItemResponse(li billing.LineItem) *LineItem {
-	return &LineItem{HTTPStatus: http.StatusCreated, IdempotencyKey: li.IdempotencyKey,
+	return &LineItem{HTTPStatus: http.StatusCreated,
 		TransactionID: li.TransactionID, TransactionType: li.TransactionType, AmountMicros: li.AmountMicros,
 		Currency: li.Currency, Description: li.Description, RefundedTransactionID: li.RefundedTransactionID,
 		AddedAt: li.AddedAt}
@@ -404,7 +443,7 @@ func (s *Service) billFromRow(ctx context.Context, row billRow) (*Bill, error) {
 	return &Bill{
 		HTTPStatus: http.StatusOK, BillID: state.BillID, CustomerID: state.CustomerID,
 		PeriodStart: state.PeriodStart, PeriodEnd: state.PeriodEnd, Status: state.Status,
-		LineItems: state.LineItems, Totals: state.Totals, CloseReason: state.CloseReason,
+		LineItems: toItems(state.LineItems), Totals: state.Totals, CloseReason: state.CloseReason,
 	}, nil
 }
 
@@ -419,7 +458,7 @@ func (s *Service) closedBill(ctx context.Context, row billRow) (*Bill, error) {
 	return &Bill{
 		HTTPStatus: http.StatusOK, BillID: row.BillID, CustomerID: row.CustomerID,
 		PeriodStart: row.PeriodStart, PeriodEnd: row.PeriodEnd, Status: billing.StatusClosed,
-		LineItems: inv.LineItems, Totals: inv.Totals, CloseReason: inv.CloseReason, InvoiceID: inv.InvoiceID,
+		LineItems: toItems(inv.LineItems), Totals: inv.Totals, CloseReason: inv.CloseReason, InvoiceID: inv.InvoiceID,
 	}, nil
 }
 
@@ -470,7 +509,7 @@ func (s *Service) ListBills(ctx context.Context, p *ListBillsParams) (*BillList,
 // GetInvoice gives an invoice.
 //
 //encore:api public method=GET path=/invoices/:id
-func (s *Service) GetInvoice(ctx context.Context, id string) (*billing.Invoice, error) {
+func (s *Service) GetInvoice(ctx context.Context, id string) (*Invoice, error) {
 	id, ok := canonicalID(id)
 	if !ok {
 		return nil, notFound("invoice does not exist: the ID is not a UUID")
@@ -482,5 +521,7 @@ func (s *Service) GetInvoice(ctx context.Context, id string) (*billing.Invoice, 
 	if !found {
 		return nil, notFound("invoice " + id + " does not exist")
 	}
-	return &inv, nil
+	return &Invoice{InvoiceID: inv.InvoiceID, BillID: inv.BillID, CustomerID: inv.CustomerID,
+		PeriodStart: inv.PeriodStart, PeriodEnd: inv.PeriodEnd, LineItems: toItems(inv.LineItems),
+		Totals: inv.Totals, CloseReason: inv.CloseReason, ClosedAt: inv.ClosedAt}, nil
 }

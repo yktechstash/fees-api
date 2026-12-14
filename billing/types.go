@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -122,8 +124,9 @@ type WorkflowInput struct {
 }
 
 // LineItem is one entry on a Bill. TransactionID and RefundedTransactionID
-// are stored in lower case (R11), so a caller that compares a request body
-// with a LineItem must lower-case the request's UUIDs first.
+// are stored as NormalizeTransactionID gives them (R11), so a caller that
+// compares a request body with a LineItem must normalize the request's IDs
+// first.
 type LineItem struct {
 	// IdempotencyKey is the key of the request that added the Line Item. The
 	// API uses it to answer a retry after the Bill closed (R12).
@@ -182,14 +185,17 @@ func (r AddLineItemRequest) Validate() error {
 const MaxTransactionIDLen = 255
 
 // validTransactionID reports whether s can be a Transaction ID (R9): it is
-// not empty, it has no leading or trailing white space, and it is at most
-// MaxTransactionIDLen bytes. The caller's ID system decides its format.
+// 1 to MaxTransactionIDLen bytes of valid UTF-8, it has no leading or
+// trailing white space, and it has no control characters. Postgres TEXT
+// cannot hold a NUL byte, so an ID with one could never be reserved or saved.
+// The caller's ID system decides the format.
 func validTransactionID(s string) bool {
-	return s != "" && len(s) <= MaxTransactionIDLen && strings.TrimSpace(s) == s
+	return s != "" && len(s) <= MaxTransactionIDLen && utf8.ValidString(s) &&
+		strings.TrimSpace(s) == s && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
 func txIDRule(field string) string {
-	return fmt.Sprintf("%s must be 1 to %d bytes, with no leading or trailing white space", field, MaxTransactionIDLen)
+	return fmt.Sprintf("%s must be 1 to %d bytes of UTF-8, with no leading or trailing white space and no control characters", field, MaxTransactionIDLen)
 }
 
 func isUUID(s string) bool {
@@ -197,10 +203,11 @@ func isUUID(s string) bool {
 	return err == nil && len(s) == 36
 }
 
-// normalizeTransactionID gives one spelling per Transaction ID (R11). A UUID
-// is not case sensitive, so "ABC..." and "abc..." are the same ID. Any other
-// ID is compared byte for byte.
-func normalizeTransactionID(s string) string {
+// NormalizeTransactionID gives one spelling per Transaction ID (R11). A UUID
+// in the 36-character form xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx is not case
+// sensitive, so "ABC..." and "abc..." are the same ID. Any other ID, also a
+// UUID in another form, is compared byte for byte.
+func NormalizeTransactionID(s string) string {
 	if isUUID(s) {
 		return strings.ToLower(s)
 	}

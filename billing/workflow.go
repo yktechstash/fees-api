@@ -187,7 +187,7 @@ func (b *bill) validate(_ workflow.Context, req AddLineItemRequest) error {
 
 // check holds the rules that depend on the Bill's current Line Items.
 func (b *bill) check(req AddLineItemRequest) error {
-	if b.byTx[normalizeTransactionID(req.TransactionID)] {
+	if b.byTx[NormalizeTransactionID(req.TransactionID)] {
 		return txExists(req.TransactionID)
 	}
 	if err := applyLineItem(b.totals.Clone(), req.TransactionType, req.Currency, req.AmountMicros); err != nil {
@@ -212,7 +212,7 @@ func (b *bill) add(ctx workflow.Context, req AddLineItemRequest) (LineItem, erro
 		return LineItem{}, err
 	}
 
-	txID := normalizeTransactionID(req.TransactionID)
+	txID := NormalizeTransactionID(req.TransactionID)
 	actx := workflow.WithActivityOptions(ctx, activityOptions)
 	var a *Activities
 	if err := workflow.ExecuteActivity(actx, a.ReserveTransaction, txID, b.state.BillID).Get(ctx, nil); err != nil {
@@ -236,7 +236,7 @@ func (b *bill) add(ctx workflow.Context, req AddLineItemRequest) (LineItem, erro
 		AmountMicros:          req.AmountMicros,
 		Currency:              req.Currency,
 		Description:           req.Description,
-		RefundedTransactionID: normalizeTransactionID(req.RefundedTransactionID),
+		RefundedTransactionID: NormalizeTransactionID(req.RefundedTransactionID),
 		AddedAt:               workflow.Now(ctx).UTC(),
 	}
 	b.state.LineItems = append(b.state.LineItems, item)

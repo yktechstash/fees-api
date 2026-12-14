@@ -369,6 +369,48 @@ func TestAddLineItemErrorMapping(t *testing.T) {
 	require.Len(t, f.updates, n)
 }
 
+// R11, R12: the API compares the request with the item the workflow gives
+// after it normalizes the IDs the same way. A mixed-case ID that is not a
+// UUID stays as sent; an upper-case UUID becomes lower case. Each gives 201,
+// also on a retry after the bill closes.
+func TestAddLineItemTransactionIDSpelling(t *testing.T) {
+	ctx := context.Background()
+	s, f := newService(t)
+	b, err := s.CreateBill(ctx, createParams("spell-"+t.Name()))
+	require.NoError(t, err)
+	f.updateFn = func(req billing.AddLineItemRequest) (billing.LineItem, error) {
+		item := itemFor(&AddLineItemParams{IdempotencyKey: req.IdempotencyKey, TransactionID: billing.NormalizeTransactionID(req.TransactionID),
+			TransactionType: req.TransactionType, AmountMicros: req.AmountMicros, Currency: req.Currency, Description: req.Description})
+		item.RefundedTransactionID = billing.NormalizeTransactionID(req.RefundedTransactionID)
+		return item, nil
+	}
+	for _, tc := range []struct{ tx, want string }{
+		{"Pay-42", "Pay-42"},
+		{strings.ToUpper(txA), txA},
+	} {
+		li, err := s.AddLineItem(ctx, b.BillID, addParams("k-"+tc.tx, tc.tx))
+		require.NoError(t, err, tc.tx)
+		require.Equal(t, http.StatusCreated, li.HTTPStatus)
+		require.Equal(t, tc.want, li.TransactionID)
+	}
+	ref := addParams("k-ref", "Rf-1")
+	ref.TransactionType, ref.RefundedTransactionID = billing.Refund, "Pay-42"
+	li, err := s.AddLineItem(ctx, b.BillID, ref)
+	require.NoError(t, err)
+	require.Equal(t, "Pay-42", li.RefundedTransactionID)
+
+	// After the close, the retry is answered from Postgres.
+	f.updateFn = func(billing.AddLineItemRequest) (billing.LineItem, error) {
+		return billing.LineItem{}, serviceerror.NewNotFound("workflow execution already completed")
+	}
+	closed := billing.NewBillID("cust-api", "spell-closed-"+t.Name())
+	tx := "Pay-" + t.Name()
+	closeInStore(t, closed, "first", tx)
+	li, err = s.AddLineItem(ctx, closed, addParams("first", tx))
+	require.NoError(t, err)
+	require.Equal(t, tx, li.TransactionID)
+}
+
 // R24: Temporal has no running workflow; Postgres decides.
 func TestAddLineItemAfterWorkflowIsGone(t *testing.T) {
 	ctx := context.Background()

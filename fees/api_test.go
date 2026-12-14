@@ -23,6 +23,7 @@ import (
 // fakeTemporal records calls and gives programmed answers.
 type fakeTemporal struct {
 	starts   []client.StartWorkflowOptions
+	inputs   []billing.WorkflowInput
 	startErr error
 	onStart  func()
 
@@ -50,8 +51,13 @@ func updateDeadlineErr() error {
 	return client.NewWorkflowUpdateServiceTimeoutOrCanceledError(deadlineErr())
 }
 
-func (f *fakeTemporal) ExecuteWorkflow(_ context.Context, o client.StartWorkflowOptions, _ interface{}, _ ...interface{}) (client.WorkflowRun, error) {
+func (f *fakeTemporal) ExecuteWorkflow(_ context.Context, o client.StartWorkflowOptions, _ interface{}, args ...interface{}) (client.WorkflowRun, error) {
 	f.starts = append(f.starts, o)
+	if len(args) == 1 {
+		if in, ok := args[0].(billing.WorkflowInput); ok {
+			f.inputs = append(f.inputs, in)
+		}
+	}
 	if f.onStart != nil {
 		f.onStart()
 	}

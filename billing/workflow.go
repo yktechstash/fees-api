@@ -65,16 +65,45 @@ func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
 	if err != nil {
 		return nil, temporal.NewNonRetryableApplicationError(err.Error(), ErrTypeInvalidArgument, nil)
 	}
+	// R29: a recurring bill is one monthly cycle, so the next cycle is defined.
+	if in.IsRecurring && !period.IsMonthlyCycle(in.CycleDay) {
+		return nil, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("a recurring bill must be one monthly cycle for cycle day %d", in.CycleDay), ErrTypeInvalidArgument, nil)
+	}
+	// R30: only OpenNextBill makes a bill with a previous bill, and its ID is
+	// fixed by the previous ID. So a workflow started by hand cannot take the
+	// place of the real next bill in a chain.
+	if in.PreviousBillID != "" && (!in.IsRecurring || in.BillID != NextBillID(in.PreviousBillID)) {
+		return nil, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("bill %q is not the next bill of %q", in.BillID, in.PreviousBillID), ErrTypeInvalidArgument, nil)
+	}
+	// R31: the first bill of a chain must not have ended (R4). Otherwise one
+	// start in the distant past would open one empty bill for each missed
+	// cycle. A next bill can have ended: the chain then catches up after an
+	// outage, one empty CLOSED bill for each missed cycle.
+	//
+	// The check uses the workflow start time, which a worker outage does not
+	// move, and allows one day: the API checked R4 a moment before the start,
+	// so a create at 23:59:59 on the last day can start after midnight. A
+	// bill that the API accepted must never fail here.
+	if in.IsRecurring && in.PreviousBillID == "" {
+		if err := period.CheckNotEnded(workflow.GetInfo(ctx).WorkflowStartTime.AddDate(0, 0, -1)); err != nil {
+			return nil, temporal.NewNonRetryableApplicationError(
+				"the first bill of a recurring chain: "+err.Error(), ErrTypeInvalidArgument, nil)
+		}
+	}
 
 	b := &bill{
 		state: BillState{
-			BillID:      in.BillID,
-			CustomerID:  in.CustomerID,
-			PeriodStart: in.PeriodStart,
-			PeriodEnd:   in.PeriodEnd,
-			Status:      StatusOpen,
-			LineItems:   []LineItem{},
-			Totals:      []Total{},
+			BillID:         in.BillID,
+			CustomerID:     in.CustomerID,
+			PeriodStart:    in.PeriodStart,
+			PeriodEnd:      in.PeriodEnd,
+			Status:         StatusOpen,
+			LineItems:      []LineItem{},
+			Totals:         []Total{},
+			IsRecurring:    in.IsRecurring,
+			PreviousBillID: in.PreviousBillID,
 		},
 		totals: money.Totals{},
 		byKey:  map[string]LineItem{},
@@ -99,7 +128,8 @@ func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
 	// wait for it here: the timer and the close signal must work at once, or a
 	// slow Postgres would keep the Bill OPEN after a close (R5, R6, R8). The
 	// workflow waits for it before SaveInvoice.
-	rec := BillRecord{BillID: in.BillID, CustomerID: in.CustomerID, PeriodStart: in.PeriodStart, PeriodEnd: in.PeriodEnd}
+	rec := BillRecord{BillID: in.BillID, CustomerID: in.CustomerID, PeriodStart: in.PeriodStart, PeriodEnd: in.PeriodEnd,
+		IsRecurring: in.IsRecurring, PreviousBillID: in.PreviousBillID}
 	recorded := workflow.ExecuteActivity(actx, a.RecordBillOpened, rec)
 
 	// Wait for the end of the period or a close request. The selector takes one
@@ -149,6 +179,18 @@ func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
 	b.state.Status = StatusClosed
 	b.state.InvoiceID = inv.InvoiceID
 	workflow.GetLogger(ctx).Info("bill closed", "bill_id", in.BillID, "invoice_id", inv.InvoiceID, "items", len(inv.LineItems))
+
+	// R30: a recurring bill whose period ended opens the next cycle. An early
+	// close (the close-bill signal) ends the chain. Old workflows have
+	// IsRecurring false, so their replay does not reach this activity.
+	if in.IsRecurring && reason == ClosePeriodEnded {
+		next := in.Next(period)
+		if err := workflow.ExecuteActivity(actx, a.OpenNextBill, in.BillID, next).Get(ctx, nil); err != nil {
+			return nil, err
+		}
+		b.state.NextBillID = next.BillID
+		workflow.GetLogger(ctx).Info("next bill opened", "bill_id", in.BillID, "next_bill_id", next.BillID)
+	}
 	return &inv, nil
 }
 

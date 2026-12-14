@@ -38,7 +38,7 @@ func TestRecordBillOpenedIsIdempotent(t *testing.T) {
 
 func TestReserveTransaction(t *testing.T) {
 	ctx, s := context.Background(), newStore()
-	tx, b1, b2 := uuidFor(t.Name()+"tx"), uuidFor(t.Name()+"b1"), uuidFor(t.Name()+"b2")
+	tx, b1, b2 := t.Name()+"/Tx-1", uuidFor(t.Name()+"b1"), uuidFor(t.Name()+"b2")
 	require.NoError(t, s.ReserveTransaction(ctx, tx, b1))
 	require.NoError(t, s.ReserveTransaction(ctx, tx, b1), "a retry for the same bill succeeds")
 	require.ErrorIs(t, s.ReserveTransaction(ctx, tx, b2), billing.ErrTransactionExists)
@@ -84,7 +84,7 @@ func TestSaveInvoiceIsIdempotentAndClosesRow(t *testing.T) {
 		PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31",
 		LineItems: []billing.LineItem{
 			{IdempotencyKey: "k1", TransactionID: uuidFor(t.Name() + "t1"), TransactionType: billing.Charge, AmountMicros: 1_500_000, Currency: money.USD, Description: "wire fee", AddedAt: at},
-			{IdempotencyKey: "k2", TransactionID: uuidFor(t.Name() + "t2"), TransactionType: billing.Refund, AmountMicros: 3_000_000, Currency: money.USD, Description: "refund", RefundedTransactionID: uuidFor(t.Name() + "old"), AddedAt: at},
+			{IdempotencyKey: "k2", TransactionID: t.Name() + "/Refund-2", TransactionType: billing.Refund, AmountMicros: 3_000_000, Currency: money.USD, Description: "refund", RefundedTransactionID: t.Name() + "/Old-1", AddedAt: at},
 		},
 		Totals:      []billing.Total{{Currency: money.USD, AmountMicros: -1_500_000}},
 		CloseReason: billing.ClosePeriodEnded,

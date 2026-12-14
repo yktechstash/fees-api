@@ -102,7 +102,7 @@ func (s *Store) SaveInvoice(ctx context.Context, inv billing.Invoice) (err error
 			if _, err = tx.Exec(ctx, `
 				INSERT INTO invoice_line_items (invoice_id, position, idempotency_key, transaction_id,
 					transaction_type, amount_micros, currency, description, refunded_transaction_id, added_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, '')::uuid, $10)`,
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NULLIF($9, ''), $10)`,
 				inv.InvoiceID, i, li.IdempotencyKey, li.TransactionID, string(li.TransactionType),
 				int64(li.AmountMicros), string(li.Currency), li.Description, li.RefundedTransactionID, li.AddedAt); err != nil {
 				return err

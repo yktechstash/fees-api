@@ -92,7 +92,7 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 <dt>Billing period</dt><dd>Two calendar dates, <code>period_start</code> and <code>period_end</code>, in the format <code>YYYY-MM-DD</code>. The bill includes the two dates.</dd>
 <dt>Line item</dt><dd>One entry on a bill. It has a transaction ID, a transaction type, an amount, a currency and a description. A bill can have line items in different currencies.</dd>
 <dt>Transaction type</dt><dd><code>CHARGE</code> adds to the amount that the customer owes. <code>REFUND</code> removes from the amount that the customer owes.</dd>
-<dt>Transaction ID</dt><dd>A UUID that identifies the real transaction that a line item bills. You can use a transaction ID on one line item only, on all bills, for all time.</dd>
+<dt>Transaction ID</dt><dd>A string that identifies the real transaction that a line item bills. The caller's system decides its format. You can use a transaction ID on one line item only, on all bills, for all time.</dd>
 <dt>Refunded transaction ID</dt><dd>On a refund, the transaction ID of the charge that the refund reverses. That charge can be on an earlier bill.</dd>
 <dt>Idempotency key</dt><dd>A key that the caller sends to identify one request. If the caller sends the same request again with the same key, the API does not do the work again. It gives the first result. The key identifies a request. It does not identify a transaction.</dd>
 <dt>Close</dt><dd>The end of a bill. A close occurs when the caller sends a close request, or when the billing period ends. A bill that closes accepts no new line items.</dd>
@@ -113,9 +113,9 @@ svg.seq{display:block;width:100%;min-width:760px;height:auto}
 <li>The caller can close a bill before the period ends. The API sends the Temporal signal <code>close-bill</code>.</li>
 <li>The API adds a line item with the Temporal update <code>add-line-item</code>. An update gives a result to the caller. Thus the API can reject a line item on a bill that is not open. A signal cannot give a result.</li>
 <li>Only an OPEN bill accepts line items. If the bill is CLOSING or CLOSED, the API rejects the line item with 409.</li>
-<li>Each line item must have a transaction ID (UUID), a transaction type, a positive amount in micros, a currency (GEL or USD) and a description that is not empty.</li>
+<li>Each line item must have a transaction ID, a transaction type, a positive amount in micros, a currency (GEL or USD) and a description that is not empty. A transaction ID, and a refunded transaction ID, is 1 to 255 bytes and has no white space at its start or end. It does not have to be a UUID.</li>
 <li>A <code>REFUND</code> must have a refunded transaction ID. A <code>CHARGE</code> must not have one. The system records the refunded transaction ID. It does not examine it.</li>
-<li>A transaction ID that is already on a line item causes a 409 rejection. This is true for all bills.</li>
+<li>A transaction ID that is already on a line item causes a 409 rejection. This is true for all bills. The system compares transaction IDs byte for byte, so <code>Pay-1</code> and <code>pay-1</code> are two IDs. A UUID is the exception: case is not important in a UUID, so the system stores a UUID in lower case.</li>
 <li>A second add line item request with the same idempotency key on the same bill gives the first result, also after the bill closes. It does not add a second line item. If the body is different from the first body, the API rejects the request with 400 <code>FailedPrecondition</code>. The same is true for a create request. If the first request failed in the update handler (for example with <code>TransactionExists</code>), a request with the same key gives that failure again, whatever its body. Temporal keeps the result of each update ID, and nothing was added to the bill.</li>
 <li>The total for each currency is the sum of charges minus the sum of refunds. A total can be less than zero. The system does not move a negative total to the next bill.</li>
 <li>If a total goes above or below the int64 limit, the API rejects the line item with 400.</li>

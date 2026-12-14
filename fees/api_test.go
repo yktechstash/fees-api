@@ -633,7 +633,7 @@ func TestFromTemporalUsesContext(t *testing.T) {
 	require.Equal(t, errs.Unavailable, code(fromTemporal(context.Background(), serviceerror.NewUnavailable("x"))))
 }
 
-// R6, R12: the Idempotency-Key is a request header only. No response body
+// R3, R12: the Idempotency-Key is a request header only. No response body
 // carries it, on an open bill, a closed bill, an invoice or an add.
 func TestNoIdempotencyKeyInResponses(t *testing.T) {
 	ctx := context.Background()
@@ -672,4 +672,13 @@ func TestNoIdempotencyKeyInResponses(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, inv.LineItems, 1)
 	noKey(inv)
+
+	cl, err := s.CloseBill(ctx, b.BillID)
+	require.NoError(t, err)
+	require.Len(t, cl.LineItems, 1)
+	noKey(cl)
+
+	retry, err := s.AddLineItem(ctx, b.BillID, p) // R12: answered from the invoice
+	require.NoError(t, err)
+	noKey(retry)
 }

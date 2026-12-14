@@ -155,8 +155,8 @@ func (r AddLineItemRequest) Validate() error {
 	switch {
 	case strings.TrimSpace(r.IdempotencyKey) == "":
 		return errors.New("idempotency key is required")
-	case !isUUID(r.TransactionID):
-		return errors.New("transaction_id must be a UUID")
+	case !validTransactionID(r.TransactionID):
+		return errors.New(txIDRule("transaction_id"))
 	case r.TransactionType != Charge && r.TransactionType != Refund:
 		return fmt.Errorf("transaction_type must be CHARGE or REFUND, not %q", r.TransactionType)
 	case r.AmountMicros <= 0:
@@ -169,8 +169,8 @@ func (r AddLineItemRequest) Validate() error {
 	// R10: the refunded Transaction ID must be there on a REFUND, and it is
 	// not examined further.
 	if r.TransactionType == Refund {
-		if !isUUID(r.RefundedTransactionID) {
-			return errors.New("a REFUND must have a refunded_transaction_id that is a UUID")
+		if !validTransactionID(r.RefundedTransactionID) {
+			return errors.New("a REFUND must have a refunded_transaction_id: " + txIDRule("refunded_transaction_id"))
 		}
 	} else if r.RefundedTransactionID != "" {
 		return errors.New("a CHARGE must not have a refunded_transaction_id")
@@ -178,14 +178,34 @@ func (r AddLineItemRequest) Validate() error {
 	return nil
 }
 
+// MaxTransactionIDLen is the longest Transaction ID, in bytes (R9).
+const MaxTransactionIDLen = 255
+
+// validTransactionID reports whether s can be a Transaction ID (R9): it is
+// not empty, it has no leading or trailing white space, and it is at most
+// MaxTransactionIDLen bytes. The caller's ID system decides its format.
+func validTransactionID(s string) bool {
+	return s != "" && len(s) <= MaxTransactionIDLen && strings.TrimSpace(s) == s
+}
+
+func txIDRule(field string) string {
+	return fmt.Sprintf("%s must be 1 to %d bytes, with no leading or trailing white space", field, MaxTransactionIDLen)
+}
+
 func isUUID(s string) bool {
 	_, err := uuid.Parse(s)
 	return err == nil && len(s) == 36
 }
 
-// normalizeUUID gives one spelling per UUID, so "ABC..." and "abc..." are the
-// same Transaction ID (R11).
-func normalizeUUID(s string) string { return strings.ToLower(s) }
+// normalizeTransactionID gives one spelling per Transaction ID (R11). A UUID
+// is not case sensitive, so "ABC..." and "abc..." are the same ID. Any other
+// ID is compared byte for byte.
+func normalizeTransactionID(s string) string {
+	if isUUID(s) {
+		return strings.ToLower(s)
+	}
+	return s
+}
 
 // Total is the net amount in one currency.
 type Total struct {

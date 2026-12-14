@@ -417,12 +417,45 @@ func TestTransactionIDUsedOnce(t *testing.T) {
 
 const txLetters = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
+// R9, R11: a Transaction ID need not be a UUID. Any other ID is kept as sent
+// and compared byte for byte, so a change of case is a different ID. The
+// longest allowed ID is accepted.
+func TestTransactionIDNotUUID(t *testing.T) {
+	env, store := newEnv(t)
+	long := strings.Repeat("x", MaxTransactionIDLen)
+	var a, dup, other, max, ref result
+	at(env, time.Minute, func() { update(env, charge("k1", "Pay-42", 1, money.USD), &a) })
+	at(env, 2*time.Minute, func() { update(env, charge("k2", "Pay-42", 1, money.USD), &dup) })
+	at(env, 3*time.Minute, func() { update(env, charge("k3", "pay-42", 1, money.USD), &other) })
+	at(env, 4*time.Minute, func() { update(env, charge("k4", long, 1, money.USD), &max) })
+	at(env, 5*time.Minute, func() { update(env, refund("k5", "rf-1", "Pay-42", 1, money.USD), &ref) })
+
+	env.ExecuteWorkflow(BillWorkflow, input())
+	inv := invoiceOf(t, env)
+
+	requireAdded(t, &a)
+	require.True(t, dup.done)
+	require.Equal(t, ErrTypeTransactionExists, errType(dup.rejected))
+	requireAdded(t, &other)
+	requireAdded(t, &max)
+	requireAdded(t, &ref)
+	require.Len(t, inv.LineItems, 4)
+	require.Equal(t, []string{"Pay-42", "pay-42", long, "rf-1"},
+		[]string{inv.LineItems[0].TransactionID, inv.LineItems[1].TransactionID, inv.LineItems[2].TransactionID, inv.LineItems[3].TransactionID})
+	require.Equal(t, "Pay-42", inv.LineItems[3].RefundedTransactionID)
+	require.Contains(t, store.txOwner, "Pay-42")
+	require.Contains(t, store.txOwner, "pay-42")
+}
+
 // R9, R10: the validator rejects a request with a bad shape.
 func TestValidatorRejectsBadRequests(t *testing.T) {
 	good := charge("k", tx1, 5, money.USD)
 	cases := map[string]func(*AddLineItemRequest){
 		"no key":                 func(r *AddLineItemRequest) { r.IdempotencyKey = " " },
-		"tx not uuid":            func(r *AddLineItemRequest) { r.TransactionID = "abc" },
+		"tx empty":               func(r *AddLineItemRequest) { r.TransactionID = "" },
+		"tx leading space":       func(r *AddLineItemRequest) { r.TransactionID = " tx-1" },
+		"tx trailing space":      func(r *AddLineItemRequest) { r.TransactionID = "tx-1\t" },
+		"tx too long":            func(r *AddLineItemRequest) { r.TransactionID = strings.Repeat("x", MaxTransactionIDLen+1) },
 		"bad type":               func(r *AddLineItemRequest) { r.TransactionType = "DEBIT" },
 		"zero amount":            func(r *AddLineItemRequest) { r.AmountMicros = 0 },
 		"negative amount":        func(r *AddLineItemRequest) { r.AmountMicros = -1 },
@@ -430,7 +463,11 @@ func TestValidatorRejectsBadRequests(t *testing.T) {
 		"empty description":      func(r *AddLineItemRequest) { r.Description = "  " },
 		"charge with refund ref": func(r *AddLineItemRequest) { r.RefundedTransactionID = tx2 },
 		"refund without ref":     func(r *AddLineItemRequest) { r.TransactionType = Refund },
-		"refund ref not uuid":    func(r *AddLineItemRequest) { r.TransactionType = Refund; r.RefundedTransactionID = "abc" },
+		"refund ref space":       func(r *AddLineItemRequest) { r.TransactionType = Refund; r.RefundedTransactionID = " " },
+		"refund ref too long": func(r *AddLineItemRequest) {
+			r.TransactionType = Refund
+			r.RefundedTransactionID = strings.Repeat("x", MaxTransactionIDLen+1)
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {

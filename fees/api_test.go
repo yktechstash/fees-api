@@ -369,7 +369,6 @@ func TestAddLineItemErrorMapping(t *testing.T) {
 	require.Len(t, f.updates, n)
 }
 
-// R24: Temporal has no running workflow; Postgres decides.
 // R11, R12: the API compares the request with the item the workflow gives
 // after it normalizes the IDs the same way. A mixed-case ID that is not a
 // UUID stays as sent; an upper-case UUID becomes lower case. Each gives 201,
@@ -412,6 +411,7 @@ func TestAddLineItemTransactionIDSpelling(t *testing.T) {
 	require.Equal(t, tx, li.TransactionID)
 }
 
+// R24: Temporal has no running workflow; Postgres decides.
 func TestAddLineItemAfterWorkflowIsGone(t *testing.T) {
 	ctx := context.Background()
 	s, f := newService(t)

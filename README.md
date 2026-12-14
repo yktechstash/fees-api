@@ -27,14 +27,14 @@ The challenge asks for Temporalite. Its last release, v0.3.0, bundles Temporal *
 
 ## Try it
 
-This needs `curl`, `jq` and `uuidgen`. Each run makes a new bill, because the key and the transaction IDs are new.
+This needs `curl` and `jq`. Each run makes a new bill, because the key and the transaction IDs are new.
 
 ```sh
 B=http://localhost:4000                           # the URL that `encore run` prints
 KEY="demo-$(date -u +%s)"                         # a new idempotency key per run
 START=$(date -u +%F)                              # the period must not end before today (R4)
 END=$(date -u -v+30d +%F 2>/dev/null || date -u -d '+30 days' +%F)   # macOS or GNU date
-TX1=$(uuidgen | tr A-F a-f); TX2=$(uuidgen | tr A-F a-f)
+TX1="tx-$KEY-1"; TX2="tx-$KEY-2"                  # any unique string is a transaction ID
 
 # Open a bill and keep its ID. The same Idempotency-Key always gives the same bill.
 BILL=$(curl -s -X POST $B/bills -H "Idempotency-Key: $KEY" \

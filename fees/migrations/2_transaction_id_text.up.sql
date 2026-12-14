@@ -2,10 +2,13 @@
 -- The API checks the length; the CHECKs keep the database safe on their own.
 ALTER TABLE transactions
     ALTER COLUMN transaction_id TYPE TEXT,
-    ADD CHECK (octet_length(transaction_id) BETWEEN 1 AND 255);
+    ADD CONSTRAINT transactions_transaction_id_len
+        CHECK (octet_length(transaction_id) BETWEEN 1 AND 255);
 
 ALTER TABLE invoice_line_items
     ALTER COLUMN transaction_id TYPE TEXT,
     ALTER COLUMN refunded_transaction_id TYPE TEXT,
-    ADD CHECK (octet_length(transaction_id) BETWEEN 1 AND 255),
-    ADD CHECK (octet_length(refunded_transaction_id) BETWEEN 1 AND 255);
+    ADD CONSTRAINT invoice_line_items_transaction_id_len
+        CHECK (octet_length(transaction_id) BETWEEN 1 AND 255),
+    ADD CONSTRAINT invoice_line_items_refunded_transaction_id_len
+        CHECK (octet_length(refunded_transaction_id) BETWEEN 1 AND 255);

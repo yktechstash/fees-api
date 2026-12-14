@@ -334,15 +334,16 @@ func (s *Service) lineItemOfClosedBill(ctx context.Context, billID, key string) 
 }
 
 // sameLineItem reports whether item was made from a request with this body.
-// The workflow and Postgres keep transaction IDs in lower case, so the
-// request's IDs are put in lower case before the compare.
+// The workflow and Postgres keep transaction IDs as
+// billing.NormalizeTransactionID gives them, so the request's IDs are
+// normalized before the compare.
 func sameLineItem(item billing.LineItem, req billing.AddLineItemRequest) bool {
-	return item.TransactionID == strings.ToLower(req.TransactionID) &&
+	return item.TransactionID == billing.NormalizeTransactionID(req.TransactionID) &&
 		item.TransactionType == req.TransactionType &&
 		item.AmountMicros == req.AmountMicros &&
 		item.Currency == req.Currency &&
 		item.Description == req.Description &&
-		item.RefundedTransactionID == strings.ToLower(req.RefundedTransactionID)
+		item.RefundedTransactionID == billing.NormalizeTransactionID(req.RefundedTransactionID)
 }
 
 // CloseBill sends the close-bill signal (R6) and gives the bill at the time

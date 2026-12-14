@@ -15,7 +15,7 @@ One entry on a bill. It has a transaction ID, a transaction type, an amount, a c
 Charge or Refund. A Charge adds to the amount that the customer owes. A Refund removes from the amount that the customer owes.
 
 **Transaction ID**
-The identifier of the real transaction that a line item bills: any string of 1 to 255 bytes, with no white space at its start or end. It does not have to be a UUID. You can use a transaction ID on one line item only, on all bills, for all time.
+The identifier of the real transaction that a line item bills. The caller's system decides its format. You can use a transaction ID on one line item only, on all bills, for all time.
 
 **Refunded transaction ID**
 On a refund, the transaction ID of the charge that the refund reverses. That charge can be on an earlier bill.

@@ -3,6 +3,7 @@ package fees
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,30 @@ func TestRecordBillOpenedIsIdempotent(t *testing.T) {
 	_, found, err = s.getBill(ctx, uuidFor("missing"))
 	require.NoError(t, err)
 	require.False(t, found)
+}
+
+// Migration 2: Postgres itself refuses a transaction ID that is empty or
+// longer than 255 bytes (SQLSTATE 23514, check_violation).
+func TestTransactionIDLengthChecks(t *testing.T) {
+	ctx := context.Background()
+	bill := uuidFor(t.Name())
+	for _, id := range []string{"", strings.Repeat("x", 256)} {
+		_, err := db.Exec(ctx, `INSERT INTO transactions (transaction_id, bill_id) VALUES ($1, $2)`, id, bill)
+		require.ErrorContains(t, err, "transactions_transaction_id_len", "len %d", len(id))
+		require.ErrorContains(t, err, "23514", "len %d", len(id))
+	}
+	_, err := db.Exec(ctx, `INSERT INTO transactions (transaction_id, bill_id) VALUES ($1, $2)`, strings.Repeat("x", 255), bill)
+	require.NoError(t, err, "255 bytes is the limit")
+	var names []string
+	rows, err := db.Query(ctx, `SELECT conname FROM pg_constraint WHERE conname LIKE '%transaction_id_len' ORDER BY conname`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var n string
+		require.NoError(t, rows.Scan(&n))
+		names = append(names, n)
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, []string{"invoice_line_items_refunded_transaction_id_len", "invoice_line_items_transaction_id_len", "transactions_transaction_id_len"}, names)
 }
 
 func TestReserveTransaction(t *testing.T) {

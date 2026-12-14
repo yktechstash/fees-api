@@ -392,6 +392,15 @@ func TestCloseDoesNotWaitForRecordBillOpened(t *testing.T) {
 	require.Zero(t, store.openFailures)
 }
 
+// R9: an ID that is not valid UTF-8 is rejected. JSON cannot carry such an
+// ID (the decoder puts U+FFFD in its place), so this calls Validate directly.
+func TestValidateRejectsInvalidUTF8(t *testing.T) {
+	req := charge("k", "a\xffb", 1, money.USD)
+	require.Error(t, req.Validate())
+	req = refund("k", tx1, "a\xffb", 1, money.USD)
+	require.Error(t, req.Validate())
+}
+
 // R11: a Transaction ID is on one Line Item only, on this Bill and on others.
 func TestTransactionIDUsedOnce(t *testing.T) {
 	env, store := newEnv(t)
@@ -418,12 +427,16 @@ func TestTransactionIDUsedOnce(t *testing.T) {
 const txLetters = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 
 // R9, R11: a Transaction ID need not be a UUID. Any other ID is kept as sent
-// and compared byte for byte, so a change of case is a different ID. The
-// longest allowed ID is accepted.
+// and compared byte for byte, so a change of case is a different ID. Only the
+// 36-character UUID form is lower-cased; a braced UUID is kept as sent. The
+// longest allowed ID, also in multi-byte UTF-8, is accepted.
 func TestTransactionIDNotUUID(t *testing.T) {
 	env, store := newEnv(t)
 	long := strings.Repeat("x", MaxTransactionIDLen)
-	var a, dup, other, max, ref result
+	braced := "{" + strings.ToUpper(txLetters) + "}"
+	var a, dup, other, max, ref, br, utf result
+	at(env, 6*time.Minute, func() { update(env, charge("k6", braced, 1, money.USD), &br) })
+	at(env, 7*time.Minute, func() { update(env, charge("k7", "zahlung-ü-€", 1, money.USD), &utf) })
 	at(env, time.Minute, func() { update(env, charge("k1", "Pay-42", 1, money.USD), &a) })
 	at(env, 2*time.Minute, func() { update(env, charge("k2", "Pay-42", 1, money.USD), &dup) })
 	at(env, 3*time.Minute, func() { update(env, charge("k3", "pay-42", 1, money.USD), &other) })
@@ -438,10 +451,13 @@ func TestTransactionIDNotUUID(t *testing.T) {
 	require.Equal(t, ErrTypeTransactionExists, errType(dup.rejected))
 	requireAdded(t, &other)
 	requireAdded(t, &max)
-	requireAdded(t, &ref)
-	require.Len(t, inv.LineItems, 4)
-	require.Equal(t, []string{"Pay-42", "pay-42", long, "rf-1"},
-		[]string{inv.LineItems[0].TransactionID, inv.LineItems[1].TransactionID, inv.LineItems[2].TransactionID, inv.LineItems[3].TransactionID})
+	requireAdded(t, &ref, &br, &utf)
+	require.Len(t, inv.LineItems, 6)
+	ids := make([]string, len(inv.LineItems))
+	for i, li := range inv.LineItems {
+		ids[i] = li.TransactionID
+	}
+	require.Equal(t, []string{"Pay-42", "pay-42", long, "rf-1", braced, "zahlung-ü-€"}, ids)
 	require.Equal(t, "Pay-42", inv.LineItems[3].RefundedTransactionID)
 	require.Contains(t, store.txOwner, "Pay-42")
 	require.Contains(t, store.txOwner, "pay-42")
@@ -456,6 +472,8 @@ func TestValidatorRejectsBadRequests(t *testing.T) {
 		"tx leading space":       func(r *AddLineItemRequest) { r.TransactionID = " tx-1" },
 		"tx trailing space":      func(r *AddLineItemRequest) { r.TransactionID = "tx-1\t" },
 		"tx too long":            func(r *AddLineItemRequest) { r.TransactionID = strings.Repeat("x", MaxTransactionIDLen+1) },
+		"tx NUL":                 func(r *AddLineItemRequest) { r.TransactionID = "a\x00b" },
+		"tx control char":        func(r *AddLineItemRequest) { r.TransactionID = "a\nb" },
 		"bad type":               func(r *AddLineItemRequest) { r.TransactionType = "DEBIT" },
 		"zero amount":            func(r *AddLineItemRequest) { r.AmountMicros = 0 },
 		"negative amount":        func(r *AddLineItemRequest) { r.AmountMicros = -1 },
@@ -464,6 +482,8 @@ func TestValidatorRejectsBadRequests(t *testing.T) {
 		"charge with refund ref": func(r *AddLineItemRequest) { r.RefundedTransactionID = tx2 },
 		"refund without ref":     func(r *AddLineItemRequest) { r.TransactionType = Refund },
 		"refund ref space":       func(r *AddLineItemRequest) { r.TransactionType = Refund; r.RefundedTransactionID = " " },
+		"refund ref NUL":         func(r *AddLineItemRequest) { r.TransactionType = Refund; r.RefundedTransactionID = "a\x00b" },
+		"refund ref control":     func(r *AddLineItemRequest) { r.TransactionType = Refund; r.RefundedTransactionID = "a\u0085b" },
 		"refund ref too long": func(r *AddLineItemRequest) {
 			r.TransactionType = Refund
 			r.RefundedTransactionID = strings.Repeat("x", MaxTransactionIDLen+1)

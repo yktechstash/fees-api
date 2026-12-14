@@ -70,21 +70,194 @@ curl -s $B/invoices/$INVOICE
 
 On 503 or 504, send the same request again with the same Idempotency-Key. A path ID is a UUID in any case; the API uses its lower-case form.
 
-## Design in one screen
+## Architecture
 
+```mermaid
+flowchart LR
+    C[Caller service] -- REST --> API["Fees API<br/>(Encore service fees)"]
+    API -- "start, update, signal, query" --> T[("Temporal server")]
+    T <-- "workflow and activity tasks<br/>(task queue fees)" --> W["Bill workflow worker<br/>(same Encore process)"]
+    W -- "activities" --> PG[("Postgres")]
+    API -- "reads: bill index, closed bills, invoices" --> PG
 ```
-caller ──REST──▶ Fees API (Encore) ──start / update / signal / query──▶ Bill workflow (Temporal)
-                     │                                                        │ activities
-                     └──────────── read closed bills ───▶ Postgres ◀──────────┘ (index, transaction IDs, invoices)
+
+Each bill is one Temporal workflow, and the workflow ID is the `bill_id`. The worker runs in the Encore process, so `encore run` starts the API and the worker together.
+
+### Which store does what
+
+| | Temporal | Postgres |
+|---|---|---|
+| Open bill: line items, totals, status | **Source of truth** (workflow state, read with the `get-bill` query) | Index row only (`bills`, status OPEN) |
+| Period-end close | Durable timer at 00:00 UTC after `period_end` | |
+| One change at a time per bill | Updates run one by one under a workflow mutex | |
+| Duplicate requests | Idempotency-Key = Temporal update ID | `bill_id` = UUIDv5(customer_id, key) |
+| Transaction ID used once on all bills | | `transactions` primary key (`ReserveTransaction`) |
+| List bills of a customer | | `bills` table |
+| Closed bill, invoice | | **Source of truth** (`invoices`, `invoice_totals`, `invoice_line_items`), never changed |
+
+Temporal holds the bill while it can still change. Postgres holds what must be queried across bills, or kept for years. Temporal deletes a completed workflow's history after the retention period, but a closed bill and its invoice must stay. Every Postgres write is an activity, and every activity is idempotent, because Temporal retries activities with no attempt limit (R17).
+
+### 1. Create a bill
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant A as Fees API
+    participant P as Postgres
+    participant T as Temporal
+    participant W as Bill workflow
+
+    C->>A: POST /bills (Idempotency-Key, customer_id, period)
+    A->>A: bill_id = UUIDv5(customer_id, key)
+    A->>P: read bill row by bill_id
+    alt row exists (a retry)
+        A-->>C: 201 the same bill (400 if the period is different)
+    else no row
+        A->>T: StartWorkflow(ID = bill_id, RejectDuplicate)
+        T->>W: run BillWorkflow
+        W->>P: activity RecordBillOpened (insert the row, no change if it exists)
+        W->>W: start the timer for 00:00 UTC after period_end
+        A->>P: insert the bill row (no change if it exists)
+        A-->>C: 201 bill, status OPEN
+    end
 ```
 
-- **Temporal is the store of state for an open bill.** Line items and totals live in the workflow. The API reads them with the `get-bill` query.
-- **Add line item = update** (`add-line-item`). Its validator rejects bad requests before they reach history. Handlers run one at a time under a workflow mutex. The idempotency key is the update ID.
-- **Close = signal** (`close-bill`), or a durable timer at 00:00 UTC after `period_end`. On close the workflow goes CLOSING, so new updates are rejected. It waits for accepted updates to finish, then writes the invoice to Postgres in one transaction and completes.
-- **Postgres** holds three things: an index row per bill (for lists, and for reads after Temporal's retention deletes a closed workflow), one row per transaction ID (each ID is used once, on all bills), and the invoices. Every write is idempotent, because Temporal retries activities.
-- **Idempotency.** `bill_id` = UUIDv5(customer_id, key), so a retried create finds the same workflow. A retried add gives the first line item, even after the bill closed, because the invoice keeps each item's key. A reused key with a different body gives 400.
+The API and the workflow both write the index row. If the API stops after the start, the workflow's write still makes the row. `RejectDuplicate` stops a second run of a closed bill (R21, R22).
 
-The spec has the full sequence diagrams, including failures: Temporal down, Postgres down, a worker crash, a lost response, a late line item, and retention.
+### 2. Add a line item (Temporal update)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant A as Fees API
+    participant T as Temporal
+    participant W as Bill workflow
+    participant P as Postgres
+
+    C->>A: POST /bills/{id}/line-items (Idempotency-Key, body)
+    A->>T: UpdateWorkflow(add-line-item, update ID = key, wait until completed)
+    alt Temporal knows this update ID
+        T-->>A: the stored result of the first request
+    else bill workflow is complete
+        T-->>A: not found
+        A->>P: find the line item on the invoice by key
+        Note over A,P: found: 201 the first item. Not found: 409 bill not open
+    else new update ID
+        T->>W: validator: body valid, status OPEN, transaction ID not on this bill, no overflow
+        alt rejected
+            W-->>A: error (400 or 409). Nothing goes into the history
+        else accepted
+            W->>W: handler takes the mutex and checks again
+            W->>P: activity ReserveTransaction(transaction_id, bill_id)
+            alt transaction ID is on another bill
+                P-->>W: TransactionExists
+                W-->>A: update fails (409)
+            else reserved
+                W->>W: add the line item, update the totals
+                W-->>A: the line item
+            end
+        end
+    end
+    A->>A: compare the item with the request body (400 if different)
+    A-->>C: 201 line item
+```
+
+An update gives a result to the caller, so the API can reject a line item at once. A signal cannot give a result. The validator runs before Temporal writes the update to history, so a rejected request does not change the bill.
+
+### 3. Close the bill and make the invoice
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant A as Fees API
+    participant T as Temporal
+    participant W as Bill workflow
+    participant P as Postgres
+
+    alt the caller closes early
+        C->>A: POST /bills/{id}/close
+        A->>P: read bill row
+        A->>T: signal close-bill
+        A->>T: query get-bill
+        A-->>C: 202 bill (CLOSING or CLOSED)
+    else the period ends
+        Note over W: the timer fires at 00:00 UTC after period_end
+    end
+    W->>W: status CLOSING. New line items get 409
+    W->>W: wait until all accepted updates finish
+    W->>W: wait until RecordBillOpened finishes
+    W->>P: activity SaveInvoice: insert invoice, totals and items, set the row CLOSED (one transaction)
+    W->>W: status CLOSED. The workflow completes with the invoice as its result
+```
+
+A second close signal changes nothing (R19). If `SaveInvoice` runs twice, Postgres still has one invoice, because the invoice ID is UUIDv5(`invoice:{bill_id}`).
+
+### 4. Read a bill
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant A as Fees API
+    participant P as Postgres
+    participant T as Temporal
+
+    C->>A: GET /bills/{id}
+    A->>P: read bill row
+    alt row CLOSED
+        A->>P: read the invoice
+        A-->>C: 200 closed bill (Temporal is not needed)
+    else row OPEN
+        A->>T: query get-bill (only a running workflow answers)
+        alt workflow running and not CLOSED
+            T-->>A: line items, totals, status
+            A-->>C: 200 open bill
+        else workflow complete or not found
+            A->>P: read bill row again
+            Note over A,P: CLOSED now: 200 from the invoice. Still OPEN: 503 (R24)
+        end
+    end
+```
+
+The API prefers to refuse rather than guess. If Temporal or Postgres does not answer, it gives 503 or 504, and the caller retries.
+
+### 5. Postgres outage during a close
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Caller
+    participant A as Fees API
+    participant W as Bill workflow
+    participant P as Postgres
+
+    W->>P: activity SaveInvoice
+    P--xW: connection refused
+    loop retry: 1 s, 2 s, 4 s, ... up to 1 min, no attempt limit
+        W->>P: activity SaveInvoice
+    end
+    C->>A: GET /bills/{id}
+    A-->>C: 503 (Postgres not available)
+    P-->>W: success
+    W->>W: status CLOSED, workflow completes
+```
+
+The workflow state is in Temporal, so the outage loses nothing. The bill stays CLOSING and finishes when Postgres is back. The same retries cover `RecordBillOpened` and `ReserveTransaction`. If Temporal is down, the API gives 503 and nothing changes. The caller sends the same request again with the same key.
+
+### Why both stores
+
+Postgres alone could store bills and line items. It would use a row lock per bill, unique constraints for keys and transaction IDs, and a cron job for the period end. That would be simpler, and it would have one source of truth. This design uses Temporal for the work around the data:
+
+- **Durable time:** period ends, and in a full product grace periods and payment retries ("try again in 3 days"), are timers in code that survive restarts.
+- **Steps that must finish:** the close is a sequence of steps that must all happen, even across crashes and outages. In a full product the next step is to collect the money from other systems (ledger, payments), and no single database transaction covers those.
+- **One history per bill:** every line item, signal and retry is in the workflow history, which helps with audits and debugging.
+
+The cost is two stores that must agree. When they do not (an OPEN row and no running workflow, R24), the API gives 503 rather than a guess. The spec's failure table lists each case.
+
+The spec has every sequence with all its failure paths: Temporal down, Postgres down, a worker crash, a lost response, a late line item, and retention.
 
 ## Money
 

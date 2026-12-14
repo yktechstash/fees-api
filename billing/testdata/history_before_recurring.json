@@ -1,0 +1,431 @@
+{
+  "events": [
+    {
+      "eventId": "1",
+      "eventTime": "2026-12-13T22:55:40.696472Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_STARTED",
+      "taskId": "4194313",
+      "workflowExecutionStartedEventAttributes": {
+        "workflowType": {
+          "name": "BillWorkflow"
+        },
+        "taskQueue": {
+          "name": "fees",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJiaWxsX2lkIjoiNGUwNzljOWYtYzZlYi00ZWU0LTgyNjItMWVlMjlkMTk1N2Q5IiwiY3VzdG9tZXJfaWQiOiJ1aS10ZXN0IiwicGVyaW9kX3N0YXJ0IjoiMjAyNi0xMi0xMyIsInBlcmlvZF9lbmQiOiIyMDI3LTAxLTEyIn0="
+            }
+          ]
+        },
+        "workflowExecutionTimeout": "0s",
+        "workflowRunTimeout": "0s",
+        "workflowTaskTimeout": "10s",
+        "originalExecutionRunId": "01a2719e-7898-772f-ab4f-25ba0e6d2b9b",
+        "identity": "temporal-cli:yukeshkumar@Yukeshs-MacBook-Air-3.local",
+        "firstExecutionRunId": "01a2719e-7898-772f-ab4f-25ba0e6d2b9b",
+        "attempt": 1,
+        "firstWorkflowTaskBackoff": "0s",
+        "header": {},
+        "workflowId": "4e079c9f-c6eb-4ee4-8262-1ee29d1957d9"
+      }
+    },
+    {
+      "eventId": "2",
+      "eventTime": "2026-12-13T22:55:40.696532Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "4194314",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "fees",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "3",
+      "eventTime": "2026-12-13T22:55:44.070011Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "4194319",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "2",
+        "identity": "20167@Yukeshs-MacBook-Air-3.local@",
+        "requestId": "42b7fb5e-088d-4530-b374-7c83515d0d82",
+        "historySizeBytes": "446",
+        "workerVersion": {
+          "buildId": "a8ebeb1261465834545130ec28920017"
+        }
+      }
+    },
+    {
+      "eventId": "4",
+      "eventTime": "2026-12-13T22:55:44.094602Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "4194323",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "2",
+        "startedEventId": "3",
+        "identity": "20167@Yukeshs-MacBook-Air-3.local@",
+        "workerVersion": {
+          "buildId": "a8ebeb1261465834545130ec28920017"
+        },
+        "sdkMetadata": {
+          "langUsedFlags": [
+            3,
+            4
+          ],
+          "sdkName": "temporal-go",
+          "sdkVersion": "1.41.0"
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "5",
+      "eventTime": "2026-12-13T22:55:44.094826Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "taskId": "4194324",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "5",
+        "activityType": {
+          "name": "RecordBillOpened"
+        },
+        "taskQueue": {
+          "name": "fees",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "header": {},
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "eyJiaWxsX2lkIjoiNGUwNzljOWYtYzZlYi00ZWU0LTgyNjItMWVlMjlkMTk1N2Q5IiwiY3VzdG9tZXJfaWQiOiJ1aS10ZXN0IiwicGVyaW9kX3N0YXJ0IjoiMjAyNi0xMi0xMyIsInBlcmlvZF9lbmQiOiIyMDI3LTAxLTEyIn0="
+            }
+          ]
+        },
+        "scheduleToCloseTimeout": "0s",
+        "scheduleToStartTimeout": "0s",
+        "startToCloseTimeout": "30s",
+        "heartbeatTimeout": "0s",
+        "workflowTaskCompletedEventId": "4",
+        "retryPolicy": {
+          "initialInterval": "1s",
+          "backoffCoefficient": 2,
+          "maximumInterval": "60s"
+        },
+        "useWorkflowBuildId": true
+      }
+    },
+    {
+      "eventId": "6",
+      "eventTime": "2026-12-13T22:55:44.095218Z",
+      "eventType": "EVENT_TYPE_TIMER_STARTED",
+      "taskId": "4194325",
+      "timerStartedEventAttributes": {
+        "timerId": "6",
+        "startToFireTimeout": "2595855.929989s",
+        "workflowTaskCompletedEventId": "4"
+      }
+    },
+    {
+      "eventId": "7",
+      "eventTime": "2026-12-13T22:55:44.099379Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "taskId": "4194332",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "5",
+        "identity": "20167@Yukeshs-MacBook-Air-3.local@",
+        "requestId": "29b627ff-de69-4327-8f46-6d3a9c043fd5",
+        "attempt": 1,
+        "workerVersion": {
+          "buildId": "a8ebeb1261465834545130ec28920017"
+        }
+      }
+    },
+    {
+      "eventId": "8",
+      "eventTime": "2026-12-13T22:55:44.113278Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "taskId": "4194333",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "5",
+        "startedEventId": "7",
+        "identity": "20167@Yukeshs-MacBook-Air-3.local@"
+      }
+    },
+    {
+      "eventId": "9",
+      "eventTime": "2026-12-13T22:55:44.113282Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "4194334",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "Yukeshs-MacBook-Air-3.local:55397c33-9c8f-4326-b230-331105f4d93e",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "fees"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "10",
+      "eventTime": "2026-12-13T22:55:44.115181Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "4194338",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "9",
+        "identity": "20167@Yukeshs-MacBook-Air-3.local@",
+        "requestId": "9f57fcac-e529-4c2f-894f-6a1682a7af91",
+        "historySizeBytes": "1339",
+        "workerVersion": {
+          "buildId": "a8ebeb1261465834545130ec28920017"
+        }
+      }
+    },
+    {
+      "eventId": "11",
+      "eventTime": "2026-12-13T22:55:44.117223Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "4194342",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "9",
+        "startedEventId": "10",
+        "identity": "20167@Yukeshs-MacBook-Air-3.local@",
+        "workerVersion": {
+          "buildId": "a8ebeb1261465834545130ec28920017"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "12",
+      "eventTime": "2026-12-14T01:02:10.575378Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "4194420",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "fees",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "13",
+      "eventTime": "2026-12-14T01:02:10.579532Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "4194421",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "12",
+        "identity": "29422@Yukeshs-MacBook-Air-3.local@",
+        "requestId": "5956f7c5-3e0e-46b2-8360-802478317223",
+        "historySizeBytes": "1587",
+        "workerVersion": {
+          "buildId": "821131658cdd8e7e9ec31fdb97f9fa4c"
+        }
+      }
+    },
+    {
+      "eventId": "14",
+      "eventTime": "2026-12-14T01:02:10.586769Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "4194422",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "12",
+        "startedEventId": "13",
+        "identity": "29422@Yukeshs-MacBook-Air-3.local@",
+        "workerVersion": {
+          "buildId": "821131658cdd8e7e9ec31fdb97f9fa4c"
+        },
+        "sdkMetadata": {
+          "sdkName": "temporal-go",
+          "sdkVersion": "1.41.0"
+        },
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "15",
+      "eventTime": "2026-12-14T01:02:10.588876Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED",
+      "taskId": "4194423",
+      "workflowExecutionUpdateAcceptedEventAttributes": {
+        "protocolInstanceId": "li-035828D6-D99B-42F1-ADE8-55F8DB40B5F8",
+        "acceptedRequestMessageId": "li-035828D6-D99B-42F1-ADE8-55F8DB40B5F8/request",
+        "acceptedRequestSequencingEventId": "12",
+        "acceptedRequest": {
+          "meta": {
+            "updateId": "li-035828D6-D99B-42F1-ADE8-55F8DB40B5F8",
+            "identity": "29422@Yukeshs-MacBook-Air-3.local@"
+          },
+          "input": {
+            "header": {},
+            "name": "add-line-item",
+            "args": {
+              "payloads": [
+                {
+                  "metadata": {
+                    "encoding": "anNvbi9wbGFpbg=="
+                  },
+                  "data": "eyJpZGVtcG90ZW5jeV9rZXkiOiJsaS0wMzU4MjhENi1EOTlCLTQyRjEtQURFOC01NUY4REI0MEI1RjgiLCJ0cmFuc2FjdGlvbl9pZCI6IjNmNDA4ZWIzLWY0NGMtNGI1Ni04M2JjLThiZjlhNzgyYTBhNCIsInRyYW5zYWN0aW9uX3R5cGUiOiJDSEFSR0UiLCJhbW91bnRfbWljcm9zIjoxMDAwMDAwLCJjdXJyZW5jeSI6IlVTRCIsImRlc2NyaXB0aW9uIjoiaGVhZGVyLW9ubHkga2V5In0="
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "eventId": "16",
+      "eventTime": "2026-12-14T01:02:10.589443Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_SCHEDULED",
+      "taskId": "4194424",
+      "activityTaskScheduledEventAttributes": {
+        "activityId": "16",
+        "activityType": {
+          "name": "ReserveTransaction"
+        },
+        "taskQueue": {
+          "name": "fees",
+          "kind": "TASK_QUEUE_KIND_NORMAL"
+        },
+        "header": {},
+        "input": {
+          "payloads": [
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "IjNmNDA4ZWIzLWY0NGMtNGI1Ni04M2JjLThiZjlhNzgyYTBhNCI="
+            },
+            {
+              "metadata": {
+                "encoding": "anNvbi9wbGFpbg=="
+              },
+              "data": "IjRlMDc5YzlmLWM2ZWItNGVlNC04MjYyLTFlZTI5ZDE5NTdkOSI="
+            }
+          ]
+        },
+        "scheduleToCloseTimeout": "0s",
+        "scheduleToStartTimeout": "0s",
+        "startToCloseTimeout": "30s",
+        "heartbeatTimeout": "0s",
+        "workflowTaskCompletedEventId": "14",
+        "retryPolicy": {
+          "initialInterval": "1s",
+          "backoffCoefficient": 2,
+          "maximumInterval": "60s"
+        },
+        "useWorkflowBuildId": true
+      }
+    },
+    {
+      "eventId": "17",
+      "eventTime": "2026-12-14T01:02:10.600838Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_STARTED",
+      "taskId": "4194431",
+      "activityTaskStartedEventAttributes": {
+        "scheduledEventId": "16",
+        "identity": "29422@Yukeshs-MacBook-Air-3.local@",
+        "requestId": "4ff53228-6333-4442-93dd-5cbb3de78491",
+        "attempt": 1,
+        "workerVersion": {
+          "buildId": "821131658cdd8e7e9ec31fdb97f9fa4c"
+        }
+      }
+    },
+    {
+      "eventId": "18",
+      "eventTime": "2026-12-14T01:02:10.632219Z",
+      "eventType": "EVENT_TYPE_ACTIVITY_TASK_COMPLETED",
+      "taskId": "4194432",
+      "activityTaskCompletedEventAttributes": {
+        "scheduledEventId": "16",
+        "startedEventId": "17",
+        "identity": "29422@Yukeshs-MacBook-Air-3.local@"
+      }
+    },
+    {
+      "eventId": "19",
+      "eventTime": "2026-12-14T01:02:10.632358Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_SCHEDULED",
+      "taskId": "4194433",
+      "workflowTaskScheduledEventAttributes": {
+        "taskQueue": {
+          "name": "Yukeshs-MacBook-Air-3.local:a4a9aafb-90fb-4e14-abca-b216c6ae05cd",
+          "kind": "TASK_QUEUE_KIND_STICKY",
+          "normalName": "fees"
+        },
+        "startToCloseTimeout": "10s",
+        "attempt": 1
+      }
+    },
+    {
+      "eventId": "20",
+      "eventTime": "2026-12-14T01:02:10.634774Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_STARTED",
+      "taskId": "4194437",
+      "workflowTaskStartedEventAttributes": {
+        "scheduledEventId": "19",
+        "identity": "29422@Yukeshs-MacBook-Air-3.local@",
+        "requestId": "0273ad5b-0029-44f5-95e8-dedebe564e73",
+        "historySizeBytes": "2931",
+        "workerVersion": {
+          "buildId": "821131658cdd8e7e9ec31fdb97f9fa4c"
+        }
+      }
+    },
+    {
+      "eventId": "21",
+      "eventTime": "2026-12-14T01:02:10.636960Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_TASK_COMPLETED",
+      "taskId": "4194441",
+      "workflowTaskCompletedEventAttributes": {
+        "scheduledEventId": "19",
+        "startedEventId": "20",
+        "identity": "29422@Yukeshs-MacBook-Air-3.local@",
+        "workerVersion": {
+          "buildId": "821131658cdd8e7e9ec31fdb97f9fa4c"
+        },
+        "sdkMetadata": {},
+        "meteringMetadata": {}
+      }
+    },
+    {
+      "eventId": "22",
+      "eventTime": "2026-12-14T01:02:10.637035Z",
+      "eventType": "EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED",
+      "taskId": "4194442",
+      "workflowExecutionUpdateCompletedEventAttributes": {
+        "meta": {
+          "updateId": "li-035828D6-D99B-42F1-ADE8-55F8DB40B5F8"
+        },
+        "acceptedEventId": "15",
+        "outcome": {
+          "success": {
+            "payloads": [
+              {
+                "metadata": {
+                  "encoding": "anNvbi9wbGFpbg=="
+                },
+                "data": "eyJpZGVtcG90ZW5jeV9rZXkiOiJsaS0wMzU4MjhENi1EOTlCLTQyRjEtQURFOC01NUY4REI0MEI1RjgiLCJ0cmFuc2FjdGlvbl9pZCI6IjNmNDA4ZWIzLWY0NGMtNGI1Ni04M2JjLThiZjlhNzgyYTBhNCIsInRyYW5zYWN0aW9uX3R5cGUiOiJDSEFSR0UiLCJhbW91bnRfbWljcm9zIjoxMDAwMDAwLCJjdXJyZW5jeSI6IlVTRCIsImRlc2NyaXB0aW9uIjoiaGVhZGVyLW9ubHkga2V5IiwiYWRkZWRfYXQiOiIyMDI2LTEyLTE0VDAxOjAyOjEwLjYzNDc3NFoifQ=="
+              }
+            ]
+          }
+        }
+      }
+    }
+  ]
+}

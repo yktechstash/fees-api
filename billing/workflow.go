@@ -81,8 +81,13 @@ func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
 	// start in the distant past would open one empty bill for each missed
 	// cycle. A next bill can have ended: the chain then catches up after an
 	// outage, one empty CLOSED bill for each missed cycle.
+	//
+	// The check uses the workflow start time, which a worker outage does not
+	// move, and allows one day: the API checked R4 a moment before the start,
+	// so a create at 23:59:59 on the last day can start after midnight. A
+	// bill that the API accepted must never fail here.
 	if in.IsRecurring && in.PreviousBillID == "" {
-		if err := period.CheckNotEnded(workflow.Now(ctx)); err != nil {
+		if err := period.CheckNotEnded(workflow.GetInfo(ctx).WorkflowStartTime.AddDate(0, 0, -1)); err != nil {
 			return nil, temporal.NewNonRetryableApplicationError(
 				"the first bill of a recurring chain: "+err.Error(), ErrTypeInvalidArgument, nil)
 		}

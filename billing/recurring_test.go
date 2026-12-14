@@ -175,7 +175,7 @@ func TestNextBillCatchesUp(t *testing.T) {
 func TestRecurringInputGuards(t *testing.T) {
 	prev := "0a0a0a0a-0000-4000-8000-000000000001"
 	cases := map[string]WorkflowInput{
-		"first bill ended": {BillID: b1, CustomerID: "c1", PeriodStart: "2026-11-01", PeriodEnd: "2026-11-30", IsRecurring: true, CycleDay: 1},
+		"first bill ended": {BillID: b1, CustomerID: "c1", PeriodStart: "2026-10-01", PeriodEnd: "2026-10-31", IsRecurring: true, CycleDay: 1},
 		"forged previous":  {BillID: b1, CustomerID: "c1", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", IsRecurring: true, CycleDay: 1, PreviousBillID: prev},
 		"previous, not recurring": {BillID: NextBillID(prev), CustomerID: "c1", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31",
 			PreviousBillID: prev},
@@ -195,4 +195,32 @@ func TestRecurringInputGuards(t *testing.T) {
 	env, _, _ := newRecurringEnvFor(t, b1)
 	env.ExecuteWorkflow(BillWorkflow, WorkflowInput{BillID: b1, CustomerID: "c1", PeriodStart: "2026-11-01", PeriodEnd: "2026-11-30", CycleDay: 1})
 	require.NoError(t, env.GetWorkflowError(), "a bill that does not recur keeps today's rules")
+}
+
+// R31 allows one day, so a create that the API accepted on the last day of
+// the period never fails in the workflow, also when the worker picks up the
+// first task after midnight UTC or after an outage. Such a bill closes at
+// once and opens the next cycle.
+func TestRecurringFirstBillStartedAfterMidnight(t *testing.T) {
+	for name, startAt := range map[string]time.Time{
+		"one second after midnight": time.Date(2027, 1, 1, 0, 0, 1, 0, time.UTC),
+		"late in the next day":      time.Date(2027, 1, 1, 23, 59, 0, 0, time.UTC),
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, store, starter := newRecurringEnv(t)
+			env.SetStartTime(startAt)
+			env.ExecuteWorkflow(BillWorkflow, recurringInput()) // 2026-12-01 to 2026-12-31
+			inv := invoiceOf(t, env)
+			require.Equal(t, ClosePeriodEnded, inv.CloseReason)
+			require.Len(t, store.opened, 1)
+			require.Len(t, starter.started, 1)
+			require.Equal(t, "2027-01-01", starter.started[0].PeriodStart)
+		})
+	}
+	// Two days after the period: refused before any write.
+	env, store, _ := newRecurringEnv(t)
+	env.SetStartTime(time.Date(2027, 1, 2, 0, 0, 1, 0, time.UTC))
+	env.ExecuteWorkflow(BillWorkflow, recurringInput())
+	require.Equal(t, ErrTypeInvalidArgument, errType(env.GetWorkflowError()))
+	require.Empty(t, store.opened)
 }

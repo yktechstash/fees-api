@@ -33,6 +33,11 @@ type Bill struct {
 	Totals      []billing.Total     `json:"totals"`
 	CloseReason billing.CloseReason `json:"close_reason,omitempty"`
 	InvoiceID   string              `json:"invoice_id,omitempty"`
+	// IsRecurring, PreviousBillID and NextBillID describe a recurring chain
+	// (R29, R30). A bill that does not recur shows none of them.
+	IsRecurring    bool   `json:"is_recurring,omitempty"`
+	PreviousBillID string `json:"previous_bill_id,omitempty"`
+	NextBillID     string `json:"next_bill_id,omitempty"`
 }
 
 // Item is a line item as the API shows it. The Idempotency-Key is a request
@@ -81,6 +86,9 @@ type CreateBillParams struct {
 	CustomerID     string `json:"customer_id"`
 	PeriodStart    string `json:"period_start"`
 	PeriodEnd      string `json:"period_end"`
+	// IsRecurring: when the period ends, the system opens the next monthly
+	// cycle (R29, R30). The period must then be one monthly cycle.
+	IsRecurring bool `json:"is_recurring,omitempty"`
 }
 
 // CreateBill opens a bill and starts its workflow (spec: create a bill).
@@ -96,6 +104,13 @@ func (s *Service) CreateBill(ctx context.Context, p *CreateBillParams) (*Bill, e
 	period, err := billing.ParsePeriod(p.PeriodStart, p.PeriodEnd)
 	if err != nil {
 		return nil, invalid(err.Error())
+	}
+	cycleDay := 0
+	if p.IsRecurring {
+		cycleDay = period.Start.Day()
+		if !period.IsMonthlyCycle(cycleDay) { // R29
+			return nil, invalid("a recurring bill must be one monthly cycle: period_end must be the day before the same day of the next month (for example 2027-01-15 to 2027-02-14)")
+		}
 	}
 	billID := billing.NewBillID(p.CustomerID, p.IdempotencyKey)
 
@@ -113,7 +128,8 @@ func (s *Service) CreateBill(ctx context.Context, p *CreateBillParams) (*Bill, e
 	// R22. Without WorkflowExecutionErrorWhenAlreadyStarted the SDK hides
 	// AlreadyStarted and gives the run of the existing workflow, so a request
 	// could not know that a different request started it.
-	in := billing.WorkflowInput{BillID: billID, CustomerID: p.CustomerID, PeriodStart: p.PeriodStart, PeriodEnd: p.PeriodEnd}
+	in := billing.WorkflowInput{BillID: billID, CustomerID: p.CustomerID, PeriodStart: p.PeriodStart, PeriodEnd: p.PeriodEnd,
+		IsRecurring: p.IsRecurring, CycleDay: cycleDay}
 	tctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
 	_, err = s.temporal.ExecuteWorkflow(tctx, client.StartWorkflowOptions{
@@ -133,7 +149,8 @@ func (s *Service) CreateBill(ctx context.Context, p *CreateBillParams) (*Bill, e
 	// This request started the workflow, so its body is the workflow input.
 	// The workflow writes the same row; the API writes it so that a GET right
 	// after the create finds the bill.
-	rec := billing.BillRecord{BillID: billID, CustomerID: p.CustomerID, PeriodStart: p.PeriodStart, PeriodEnd: p.PeriodEnd}
+	rec := billing.BillRecord{BillID: billID, CustomerID: p.CustomerID, PeriodStart: p.PeriodStart, PeriodEnd: p.PeriodEnd,
+		IsRecurring: p.IsRecurring}
 	if err := s.store.RecordBillOpened(ctx, rec); err != nil {
 		return nil, fromStore(err)
 	}
@@ -141,13 +158,13 @@ func (s *Service) CreateBill(ctx context.Context, p *CreateBillParams) (*Bill, e
 	if err != nil {
 		return nil, fromStore(err)
 	}
-	if !samePeriod(row, p) {
-		return nil, periodReused()
+	if !sameBody(row, p) {
+		return nil, bodyReused()
 	}
 	return &Bill{
 		HTTPStatus: http.StatusCreated, BillID: row.BillID, CustomerID: row.CustomerID,
 		PeriodStart: row.PeriodStart, PeriodEnd: row.PeriodEnd, Status: billing.StatusOpen,
-		LineItems: []Item{}, Totals: []billing.Total{},
+		LineItems: []Item{}, Totals: []billing.Total{}, IsRecurring: row.IsRecurring,
 	}, nil
 }
 
@@ -178,10 +195,11 @@ func (s *Service) createStartedElsewhere(ctx context.Context, billID string, p *
 		rlog.Error("workflow is complete but the bill has no row", "bill_id", billID)
 		return nil, errs.B().Code(errs.Unavailable).Msg("bill " + billID + " has a complete workflow but no row; an operator must examine it").Err()
 	}
-	if state.PeriodStart != p.PeriodStart || state.PeriodEnd != p.PeriodEnd {
-		return nil, periodReused()
+	if state.PeriodStart != p.PeriodStart || state.PeriodEnd != p.PeriodEnd || state.IsRecurring != p.IsRecurring {
+		return nil, bodyReused()
 	}
-	rec := billing.BillRecord{BillID: billID, CustomerID: state.CustomerID, PeriodStart: state.PeriodStart, PeriodEnd: state.PeriodEnd}
+	rec := billing.BillRecord{BillID: billID, CustomerID: state.CustomerID, PeriodStart: state.PeriodStart, PeriodEnd: state.PeriodEnd,
+		IsRecurring: state.IsRecurring, PreviousBillID: state.PreviousBillID}
 	if err := s.store.RecordBillOpened(ctx, rec); err != nil {
 		return nil, fromStore(err)
 	}
@@ -195,8 +213,8 @@ func (s *Service) createStartedElsewhere(ctx context.Context, billID string, p *
 // period is different (R12), else 201 with the bill's current state, as
 // GET /bills/:id gives it (so a CLOSING bill shows as CLOSING).
 func (s *Service) existingBill(ctx context.Context, row billRow, p *CreateBillParams) (*Bill, error) {
-	if !samePeriod(row, p) {
-		return nil, periodReused()
+	if !sameBody(row, p) {
+		return nil, bodyReused()
 	}
 	b, err := s.billFromRow(ctx, row)
 	if err != nil {
@@ -206,12 +224,14 @@ func (s *Service) existingBill(ctx context.Context, row billRow, p *CreateBillPa
 	return b, nil
 }
 
-func samePeriod(row billRow, p *CreateBillParams) bool {
-	return row.PeriodStart == p.PeriodStart && row.PeriodEnd == p.PeriodEnd
+// sameBody reports whether the bill row was made from a create with this
+// body: the same period and the same is_recurring (R12).
+func sameBody(row billRow, p *CreateBillParams) bool {
+	return row.PeriodStart == p.PeriodStart && row.PeriodEnd == p.PeriodEnd && row.IsRecurring == p.IsRecurring
 }
 
-func periodReused() error {
-	return keyReused("this Idempotency-Key was used for a bill with a different period") // R12
+func bodyReused() error {
+	return keyReused("this Idempotency-Key was used for a bill with a different period or is_recurring") // R12
 }
 
 // AddLineItemParams adds a line item.
@@ -445,6 +465,7 @@ func (s *Service) billFromRow(ctx context.Context, row billRow) (*Bill, error) {
 		HTTPStatus: http.StatusOK, BillID: state.BillID, CustomerID: state.CustomerID,
 		PeriodStart: state.PeriodStart, PeriodEnd: state.PeriodEnd, Status: state.Status,
 		LineItems: toItems(state.LineItems), Totals: state.Totals, CloseReason: state.CloseReason,
+		IsRecurring: state.IsRecurring, PreviousBillID: state.PreviousBillID, NextBillID: state.NextBillID,
 	}, nil
 }
 
@@ -460,6 +481,7 @@ func (s *Service) closedBill(ctx context.Context, row billRow) (*Bill, error) {
 		HTTPStatus: http.StatusOK, BillID: row.BillID, CustomerID: row.CustomerID,
 		PeriodStart: row.PeriodStart, PeriodEnd: row.PeriodEnd, Status: billing.StatusClosed,
 		LineItems: toItems(inv.LineItems), Totals: inv.Totals, CloseReason: inv.CloseReason, InvoiceID: inv.InvoiceID,
+		IsRecurring: row.IsRecurring, PreviousBillID: row.PreviousBillID, NextBillID: row.NextBillID,
 	}, nil
 }
 
@@ -477,6 +499,10 @@ type BillSummary struct {
 	PeriodEnd   string         `json:"period_end"`
 	Status      billing.Status `json:"status"`
 	InvoiceID   string         `json:"invoice_id,omitempty"`
+
+	IsRecurring    bool   `json:"is_recurring,omitempty"`
+	PreviousBillID string `json:"previous_bill_id,omitempty"`
+	NextBillID     string `json:"next_bill_id,omitempty"`
 }
 
 // BillList is the response of ListBills.
@@ -502,7 +528,8 @@ func (s *Service) ListBills(ctx context.Context, p *ListBillsParams) (*BillList,
 	out := &BillList{Bills: make([]BillSummary, 0, len(rows))}
 	for _, r := range rows {
 		out.Bills = append(out.Bills, BillSummary{BillID: r.BillID, CustomerID: r.CustomerID,
-			PeriodStart: r.PeriodStart, PeriodEnd: r.PeriodEnd, Status: r.Status, InvoiceID: r.InvoiceID})
+			PeriodStart: r.PeriodStart, PeriodEnd: r.PeriodEnd, Status: r.Status, InvoiceID: r.InvoiceID,
+			IsRecurring: r.IsRecurring, PreviousBillID: r.PreviousBillID, NextBillID: r.NextBillID})
 	}
 	return out, nil
 }

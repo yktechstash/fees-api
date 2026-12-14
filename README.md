@@ -2,7 +2,7 @@
 
 A fees API built with [Encore](https://encore.dev) and [Temporal](https://temporal.io). Each bill is one Temporal workflow. The workflow opens at the start of a billing period, accrues charges and refunds, and closes into an invoice. The close happens when the period ends or when a caller asks for it.
 
-- **Spec:** [`docs/spec.html`](docs/spec.html) has rules R1–R28, the API, sequence diagrams with every failure path, and a failure and recovery table. It is written in ASD-STE100 Simplified Technical English. A rendered copy is at https://claude.ai/artifact/Gs7skQayjkQP8SQnpn6B5b.
+- **Spec:** [`docs/spec.html`](docs/spec.html) has rules R1–R30, the API, sequence diagrams with every failure path, and a failure and recovery table. It is written in ASD-STE100 Simplified Technical English. A rendered copy is at https://claude.ai/artifact/Gs7skQayjkQP8SQnpn6B5b.
 - **Terms:** [`GLOSSARY.md`](GLOSSARY.md).
 
 ## Run it
@@ -57,11 +57,17 @@ INVOICE=$(curl -s $B/bills/$BILL | jq -r .invoice_id)
 echo "invoice $INVOICE"
 curl -s "$B/bills?customer_id=acme&status=CLOSED"
 curl -s $B/invoices/$INVOICE
+
+# A recurring bill: one monthly cycle that opens the next cycle when it ends.
+# The cycle starts today, so it ends on the day before the same day next month.
+NEXT_MONTH=$(date -u -v+1m -v-1d +%F 2>/dev/null || date -u -d '+1 month -1 day' +%F)
+curl -s -X POST $B/bills -H "Idempotency-Key: $KEY-recurring" \
+  -d "{\"customer_id\":\"acme\",\"period_start\":\"$START\",\"period_end\":\"$NEXT_MONTH\",\"is_recurring\":true}"
 ```
 
 | Endpoint | Success | Errors |
 |---|---|---|
-| `POST /bills` | 201 | 400 body not valid, or same key with a different period (FailedPrecondition); 503 Temporal or Postgres not available, or row OPEN and workflow not running (R24); 504 time limit |
+| `POST /bills` | 201 | 400 body not valid, recurring period not one monthly cycle, or same key with a different period or `is_recurring` (FailedPrecondition); 503 Temporal or Postgres not available, or row OPEN and workflow not running (R24); 504 time limit |
 | `POST /bills/:id/line-items` | 201 | 400 body not valid, or same key with a different body; 404 no bill, or ID not a UUID; 409 bill not open, or transaction ID used; 503 Temporal or Postgres not available, or row OPEN and workflow not running; 504 time limit |
 | `POST /bills/:id/close` | 202 | 404 no bill, or ID not a UUID; 503 Temporal or Postgres not available, or row OPEN and workflow not running; 504 time limit |
 | `GET /bills/:id` | 200 | 404 no bill, or ID not a UUID; 503 Temporal or Postgres not available, or row OPEN and workflow not running; 504 time limit |
@@ -90,8 +96,17 @@ Some events must end a cycle before its date: the account closes, the customer l
 **4. A new bill must not end in the past.**
 `period_end` must not be before today (R4). A bill for a finished period could never accept line items, because its timer would close it at once. `period_start` can be in the past, for example for a customer who joins in the middle of a cycle.
 
-**5. The system does not open the next bill automatically.**
-The brief says: "For each of our customers, each month we will start a bill and add items to the bill before finally signalling that the end of the month has been reached and we now want to collect the money." We read "we" as Pave's calling service. The same sentence gives the end-of-month signal to the caller; assumption 2 says how we handle that part. The calling service knows each customer's billing day, plan and status, and it calls `POST /bills` for each new period. When a bill closes, nothing opens the next one. A customer that has left does not get a new bill by mistake. A customer can also have more than one open bill for the same dates, for example if the calling service bills two fee types separately.
+**5. Only a recurring bill opens the next bill, and only when its period ends.**
+The brief says: "For each of our customers, each month we will start a bill and add items to the bill before finally signalling that the end of the month has been reached and we now want to collect the money." So by default the calling service opens each bill with `POST /bills`. The same sentence gives the end-of-month signal to the caller; assumption 2 says how we handle that part. A customer can also have more than one open bill for the same dates, for example if the calling service bills two fee types separately.
+
+A caller that does not want to open every cycle itself sets `"is_recurring": true` on the create (R29, R30). A card account works this way: each statement opens the next one until the account closes. The next bill opens automatically when **all** of these are true:
+- The bill was created with `is_recurring: true` (or was opened by a recurring bill).
+- The bill closed because its **period ended** (the timer, `close_reason: PERIOD_ENDED`).
+- The invoice is saved. The next bill opens after the invoice, never before it.
+
+The next bill covers the **next monthly cycle**, with the same cycle day: 15 January to 14 February is followed by 15 February to 14 March. Cycle day 1 gives calendar months. A month without the cycle day uses its last day (cycle day 31 gives 28 February). So a recurring bill must be one monthly cycle, or the create gives 400. The next bill is recurring too. `previous_bill_id` and `next_bill_id` link the bills of a chain.
+
+An **early close** (`POST /bills/:id/close`) ends the chain. It opens no next bill, because an early close usually means that the account is closing. Without this rule, a chain could never stop.
 
 ### Line items
 
@@ -157,6 +172,7 @@ The challenge treats Temporal as a first-class store of state, and it asks for o
 | Transaction ID used once | The validator rejects a reuse on the same bill at once, from workflow state | `transactions` primary key (`ReserveTransaction`) for all bills |
 | List bills of a customer | | `bills` table |
 | Closed bill, invoice | | **Source of truth** (`invoices`, `invoice_totals`, `invoice_line_items`), never changed |
+| Recurring chain | The workflow opens the next bill with the `OpenNextBill` activity when the period ends | `bills.is_recurring`, `previous_bill_id`, `next_bill_id` |
 
 Every write from the workflow is an activity. Temporal retries activities with no attempt limit (R17), so every activity is idempotent. The API also writes the OPEN index row on create, with the same idempotent insert.
 
@@ -278,10 +294,15 @@ sequenceDiagram
     W->>W: wait until all accepted updates finish
     W->>W: wait until RecordBillOpened finishes
     W->>P: activity SaveInvoice: insert invoice, totals and items, set the row CLOSED (one transaction)
-    W->>W: status CLOSED. The workflow completes with the invoice as its result
+    W->>W: status CLOSED
+    opt is_recurring and the period ended (not an early close)
+        W->>P: activity OpenNextBill: insert the next OPEN row, set next_bill_id (one transaction)
+        W->>T: start the next bill's workflow (RejectDuplicate, already started counts as success)
+    end
+    W->>W: the workflow completes with the invoice as its result
 ```
 
-A second close signal changes nothing (R19). If `SaveInvoice` runs twice, Postgres still has one invoice, because the invoice ID is UUIDv5(`invoice:{bill_id}`).
+A second close signal changes nothing (R19). If `SaveInvoice` runs twice, Postgres still has one invoice, because the invoice ID is UUIDv5(`invoice:{bill_id}`). The next bill of a recurring chain has ID UUIDv5(`next-bill:{bill_id}`), so a retried `OpenNextBill` opens the same bill (R30).
 
 ### 4. Read a bill
 
@@ -385,6 +406,7 @@ A client bug that sends one transaction with two new keys still cannot bill it t
 - `RecordBillOpened` inserts the bill row, or does nothing if the row exists.
 - `ReserveTransaction` inserts the transaction ID, then checks which bill owns it. A retry for the same bill succeeds.
 - `SaveInvoice` uses invoice ID = UUIDv5(`invoice:{bill_id}`). A second run cannot make a second invoice.
+- `OpenNextBill` uses next bill ID = UUIDv5(`next-bill:{bill_id}`). It inserts the row or does nothing, and a workflow ID that is already used counts as success.
 
 ### Why both stores
 
@@ -425,4 +447,4 @@ encore test ./...                  # adds the store and API tests against a real
 
 ## Not in scope
 
-Collecting the money, carrying a negative total to the next bill, checking that a refund matches a real charge, opening bills on a schedule (assumption 5), currency conversion, and auth.
+Collecting the money, carrying a negative total to the next bill, checking that a refund matches a real charge, currency conversion, and auth.

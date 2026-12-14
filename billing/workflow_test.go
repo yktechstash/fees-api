@@ -24,9 +24,38 @@ type fakeStore struct {
 	opened       []BillRecord
 	txOwner      map[string]string // transaction ID -> bill ID
 	invoices     []Invoice
-	saveFailures int      // SaveInvoice fails this many times first
-	openFailures int      // RecordBillOpened fails this many times first
-	events       []string // "opened" and "invoice", in the order they happened
+	saveFailures int // SaveInvoice fails this many times first
+	openFailures int // RecordBillOpened fails this many times first
+	nextFailures int // OpenNextBill fails this many times first
+	nextBills    []BillRecord
+	nextFrom     []string // previous bill ID of each OpenNextBill
+	events       []string // "opened", "invoice" and "next", in the order they happened
+}
+
+func (s *fakeStore) OpenNextBill(_ context.Context, previousBillID string, next BillRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.nextFailures > 0 {
+		s.nextFailures--
+		return errors.New("postgres not available")
+	}
+	s.nextBills = append(s.nextBills, next)
+	s.nextFrom = append(s.nextFrom, previousBillID)
+	s.events = append(s.events, "next")
+	return nil
+}
+
+// fakeStarter records the workflows that OpenNextBill starts.
+type fakeStarter struct {
+	mu      sync.Mutex
+	started []WorkflowInput
+}
+
+func (f *fakeStarter) StartBill(_ context.Context, in WorkflowInput) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started = append(f.started, in)
+	return nil
 }
 
 func newFakeStore() *fakeStore { return &fakeStore{txOwner: map[string]string{}} }
@@ -93,8 +122,27 @@ func newEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *fakeStore) {
 	env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: WorkflowID(input().BillID)})
 	store := newFakeStore()
 	env.RegisterWorkflow(BillWorkflow)
-	env.RegisterActivity(&Activities{Store: store})
+	env.RegisterActivity(&Activities{Store: store, Starter: &fakeStarter{}})
 	return env, store
+}
+
+// newRecurringEnv is newEnv with access to the starter.
+func newRecurringEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *fakeStore, *fakeStarter) {
+	t.Helper()
+	var suite testsuite.WorkflowTestSuite
+	env := suite.NewTestWorkflowEnvironment()
+	env.SetStartTime(start)
+	env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: WorkflowID(input().BillID)})
+	store, starter := newFakeStore(), &fakeStarter{}
+	env.RegisterWorkflow(BillWorkflow)
+	env.RegisterActivity(&Activities{Store: store, Starter: starter})
+	return env, store, starter
+}
+
+func recurringInput() WorkflowInput {
+	in := input() // 2026-12-01 to 2026-12-31
+	in.IsRecurring, in.CycleDay = true, 1
+	return in
 }
 
 type result struct {

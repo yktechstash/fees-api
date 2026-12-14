@@ -31,16 +31,45 @@ type billRow struct {
 	PeriodEnd   string
 	Status      billing.Status // OPEN or CLOSED
 	InvoiceID   string
+
+	IsRecurring    bool
+	PreviousBillID string
+	NextBillID     string
 }
 
 // RecordBillOpened writes an OPEN row. An existing row stays as it is.
 func (s *Store) RecordBillOpened(ctx context.Context, b billing.BillRecord) error {
-	_, err := s.db.Exec(ctx, `
-		INSERT INTO bills (bill_id, customer_id, period_start, period_end, status)
-		VALUES ($1, $2, $3, $4, 'OPEN')
-		ON CONFLICT (bill_id) DO NOTHING`,
-		b.BillID, b.CustomerID, b.PeriodStart, b.PeriodEnd)
+	_, err := s.db.Exec(ctx, insertOpenBill,
+		b.BillID, b.CustomerID, b.PeriodStart, b.PeriodEnd, b.IsRecurring, b.PreviousBillID)
 	return err
+}
+
+const insertOpenBill = `
+	INSERT INTO bills (bill_id, customer_id, period_start, period_end, status, is_recurring, previous_bill_id)
+	VALUES ($1, $2, $3, $4, 'OPEN', $5, NULLIF($6, '')::uuid)
+	ON CONFLICT (bill_id) DO NOTHING`
+
+// OpenNextBill writes the OPEN row of the next bill of a recurring chain and
+// sets next_bill_id on the previous bill, in one database transaction (R30).
+// A retry changes nothing.
+func (s *Store) OpenNextBill(ctx context.Context, previousBillID string, next billing.BillRecord) (err error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	if _, err = tx.Exec(ctx, insertOpenBill,
+		next.BillID, next.CustomerID, next.PeriodStart, next.PeriodEnd, next.IsRecurring, next.PreviousBillID); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE bills SET next_bill_id = $2 WHERE bill_id = $1`, previousBillID, next.BillID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ReserveTransaction claims a transaction ID for a bill (R11). It succeeds
@@ -121,12 +150,14 @@ func (s *Store) SaveInvoice(ctx context.Context, inv billing.Invoice) (err error
 }
 
 const billColumns = `bill_id::text, customer_id, to_char(period_start, 'YYYY-MM-DD'),
-	to_char(period_end, 'YYYY-MM-DD'), status, COALESCE(invoice_id::text, '')`
+	to_char(period_end, 'YYYY-MM-DD'), status, COALESCE(invoice_id::text, ''),
+	is_recurring, COALESCE(previous_bill_id::text, ''), COALESCE(next_bill_id::text, '')`
 
 func scanBill(row interface{ Scan(...any) error }) (billRow, error) {
 	var b billRow
 	var status string
-	err := row.Scan(&b.BillID, &b.CustomerID, &b.PeriodStart, &b.PeriodEnd, &status, &b.InvoiceID)
+	err := row.Scan(&b.BillID, &b.CustomerID, &b.PeriodStart, &b.PeriodEnd, &status, &b.InvoiceID,
+		&b.IsRecurring, &b.PreviousBillID, &b.NextBillID)
 	b.Status = billing.Status(status)
 	return b, err
 }

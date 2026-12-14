@@ -4,10 +4,13 @@ package fees
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"time"
 
+	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 
@@ -50,7 +53,7 @@ func initService() (*Service, error) {
 	store := &Store{db: db}
 	w := worker.New(c, billing.TaskQueue, worker.Options{})
 	w.RegisterWorkflow(billing.BillWorkflow)
-	w.RegisterActivity(&billing.Activities{Store: store})
+	w.RegisterActivity(&billing.Activities{Store: store, Starter: billStarter{c}})
 	if err := w.Start(); err != nil {
 		c.Close()
 		return nil, fmt.Errorf("start Temporal worker: %w", err)
@@ -66,4 +69,23 @@ func (s *Service) Shutdown(force context.Context) {
 	if s.client != nil {
 		s.client.Close()
 	}
+}
+
+// billStarter starts the next bill of a recurring chain from the OpenNextBill
+// activity (R30). It uses the same options as CreateBill. If the workflow ID
+// is already used, the bill exists, so a retry succeeds.
+type billStarter struct{ c temporalClient }
+
+func (b billStarter) StartBill(ctx context.Context, in billing.WorkflowInput) error {
+	_, err := b.c.ExecuteWorkflow(ctx, client.StartWorkflowOptions{
+		ID:                                       billing.WorkflowID(in.BillID),
+		TaskQueue:                                billing.TaskQueue,
+		WorkflowIDReusePolicy:                    enums.WORKFLOW_ID_REUSE_POLICY_REJECT_DUPLICATE,
+		WorkflowExecutionErrorWhenAlreadyStarted: true,
+	}, billing.BillWorkflow, in)
+	var started *serviceerror.WorkflowExecutionAlreadyStarted
+	if errors.As(err, &started) {
+		return nil
+	}
+	return err
 }

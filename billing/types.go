@@ -115,12 +115,66 @@ func (p Period) CheckNotEnded(now time.Time) error {
 // after the last day (R5).
 func (p Period) CloseAt() time.Time { return p.End.AddDate(0, 0, 1) }
 
+// cycleDate is the given day of a month. A day past the month's last day
+// becomes the last day, so cycle day 31 is 28 February. time.Date normalizes
+// month 13 to January of the next year.
+func cycleDate(year int, month time.Month, day int) time.Time {
+	if last := time.Date(year, month+1, 0, 0, 0, 0, 0, time.UTC).Day(); day > last {
+		day = last
+	}
+	return time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+}
+
+// IsMonthlyCycle reports whether p is one card-style monthly cycle for the
+// cycle day (R29): it starts on the cycle day of its month and ends on the
+// day before the cycle day of the next month. For cycle day 15 that is
+// 15 January to 14 February; for cycle day 1 it is a calendar month.
+func (p Period) IsMonthlyCycle(cycleDay int) bool {
+	if cycleDay < 1 || cycleDay > 31 {
+		return false
+	}
+	y, m := p.Start.Year(), p.Start.Month()
+	return p.Start.Equal(cycleDate(y, m, cycleDay)) && p.End.Equal(cycleDate(y, m+1, cycleDay).AddDate(0, 0, -1))
+}
+
+// NextCycle is the monthly cycle after p (R30). It starts on the day after
+// p ends and keeps the cycle day: 15 January to 14 February gives
+// 15 February to 14 March. p must be a monthly cycle for cycleDay.
+func (p Period) NextCycle(cycleDay int) Period {
+	s := p.End.AddDate(0, 0, 1)
+	return Period{Start: s, End: cycleDate(s.Year(), s.Month()+1, cycleDay).AddDate(0, 0, -1)}
+}
+
+// NextBillID is the Bill ID of the bill that a recurring bill opens when its
+// period ends (R30). It depends only on the previous Bill ID, so a retried
+// open finds the same bill. The "next-bill:" prefix keeps it apart from the
+// IDs that NewBillID makes.
+func NextBillID(previousBillID string) string {
+	return uuid.NewSHA1(uuidNamespace, []byte("next-bill:"+previousBillID)).String()
+}
+
+// Next is the input of the next bill in a recurring chain (R30).
+func (in WorkflowInput) Next(p Period) WorkflowInput {
+	n := p.NextCycle(in.CycleDay)
+	return WorkflowInput{
+		BillID: NextBillID(in.BillID), CustomerID: in.CustomerID,
+		PeriodStart: n.Start.Format(DateLayout), PeriodEnd: n.End.Format(DateLayout),
+		IsRecurring: true, CycleDay: in.CycleDay, PreviousBillID: in.BillID,
+	}
+}
+
 // WorkflowInput starts a Bill workflow.
 type WorkflowInput struct {
 	BillID      string `json:"bill_id"`
 	CustomerID  string `json:"customer_id"`
 	PeriodStart string `json:"period_start"`
 	PeriodEnd   string `json:"period_end"`
+	// IsRecurring: when the period ends, the workflow opens the next bill
+	// (R30). CycleDay is the day of the month that each cycle starts on.
+	IsRecurring bool `json:"is_recurring,omitempty"`
+	CycleDay    int  `json:"cycle_day,omitempty"`
+	// PreviousBillID is set on a bill that a recurring bill opened.
+	PreviousBillID string `json:"previous_bill_id,omitempty"`
 }
 
 // LineItem is one entry on a Bill. TransactionID and RefundedTransactionID
@@ -250,14 +304,20 @@ type BillState struct {
 	Totals      []Total     `json:"totals"`
 	CloseReason CloseReason `json:"close_reason,omitempty"`
 	InvoiceID   string      `json:"invoice_id,omitempty"`
+	IsRecurring bool        `json:"is_recurring,omitempty"`
+	// PreviousBillID and NextBillID link the bills of a recurring chain.
+	PreviousBillID string `json:"previous_bill_id,omitempty"`
+	NextBillID     string `json:"next_bill_id,omitempty"`
 }
 
 // BillRecord is the index row the workflow writes when the Bill opens.
 type BillRecord struct {
-	BillID      string `json:"bill_id"`
-	CustomerID  string `json:"customer_id"`
-	PeriodStart string `json:"period_start"`
-	PeriodEnd   string `json:"period_end"`
+	BillID         string `json:"bill_id"`
+	CustomerID     string `json:"customer_id"`
+	PeriodStart    string `json:"period_start"`
+	PeriodEnd      string `json:"period_end"`
+	IsRecurring    bool   `json:"is_recurring,omitempty"`
+	PreviousBillID string `json:"previous_bill_id,omitempty"`
 }
 
 // Invoice is the final statement of a closed Bill. Nothing changes it.

@@ -5,6 +5,12 @@ These terms have the same meanings in `docs/spec.html`. The spec adds the format
 **Bill**
 The record of what one customer owes for one billing period. A bill is Open, Closing or Closed. An Open bill accepts line items. A Closing bill accepts no new line items, and its invoice is not yet made. A Closed bill has its invoice. A customer can have more than one open bill for the same period.
 
+**Recurring bill**
+A bill that opens the next bill when its period ends. The next bill covers the next monthly cycle, and it is also recurring. An early close ends the chain.
+
+**Monthly cycle**
+A billing period from a cycle day to the day before the same day of the next month, for example 15 January to 14 February. The spec gives the exact rule.
+
 **Billing period**
 Two calendar dates: the first day and the last day. The bill includes the two dates. Usually a billing period is one month.
 

@@ -279,7 +279,7 @@ A caller cannot tell a lost request from a lost response. After a timeout or a 5
 | Endpoint | Mechanism | Scope of the key |
 |---|---|---|
 | `POST /bills` | `bill_id` = UUIDv5(customer_id, key). A retry gives the same `bill_id`. The API reads the bill row first, and Temporal's `RejectDuplicate` stops a second run. | one customer |
-| `POST /bills/:id/line-items` | The key is the Temporal **update ID**. Temporal keeps the result of each update ID and gives it again. After the close, the invoice keeps each item's key, and the API finds the item in Postgres. | one bill |
+| `POST /bills/:id/line-items` | The key is the Temporal **update ID**. Temporal keeps the result of each accepted update ID and gives it again. After the close, the invoice keeps each item's key, and the API finds the item in Postgres. | one bill |
 | `POST /bills/:id/close`, `GET …` | Idempotent by nature: a second close changes nothing (R19). No key. | |
 
 ```mermaid

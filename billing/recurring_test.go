@@ -144,3 +144,55 @@ func TestRecurringInputMustBeMonthlyCycle(t *testing.T) {
 		})
 	}
 }
+
+// R30: a next bill carries its previous bill in its row and its state. If
+// its period already ended (the chain was held up by an outage), it closes
+// at once and opens the cycle after it: the chain catches up.
+func TestNextBillCatchesUp(t *testing.T) {
+	prev := "0a0a0a0a-0000-4000-8000-000000000001"
+	in := WorkflowInput{BillID: NextBillID(prev), CustomerID: "c1", PeriodStart: "2026-11-01", PeriodEnd: "2026-11-30",
+		IsRecurring: true, CycleDay: 1, PreviousBillID: prev} // ended before the test's start time, 2026-12-01
+	env, store, starter := newRecurringEnvFor(t, in.BillID)
+	env.ExecuteWorkflow(BillWorkflow, in)
+	inv := invoiceOf(t, env)
+	require.Equal(t, ClosePeriodEnded, inv.CloseReason)
+	require.Empty(t, inv.LineItems)
+	require.Equal(t, prev, store.opened[0].PreviousBillID)
+	require.True(t, store.opened[0].IsRecurring)
+	require.Equal(t, []WorkflowInput{{BillID: NextBillID(in.BillID), CustomerID: "c1", PeriodStart: "2026-12-01",
+		PeriodEnd: "2026-12-31", IsRecurring: true, CycleDay: 1, PreviousBillID: in.BillID}}, starter.started)
+
+	var state BillState
+	q, err := env.QueryWorkflow(QueryGetBill)
+	require.NoError(t, err)
+	require.NoError(t, q.Get(&state))
+	require.Equal(t, prev, state.PreviousBillID)
+}
+
+// R31 and R30: the workflow refuses, before any write, the first bill of a
+// chain whose period ended, and a previous bill ID that OpenNextBill could
+// not have made.
+func TestRecurringInputGuards(t *testing.T) {
+	prev := "0a0a0a0a-0000-4000-8000-000000000001"
+	cases := map[string]WorkflowInput{
+		"first bill ended": {BillID: b1, CustomerID: "c1", PeriodStart: "2026-11-01", PeriodEnd: "2026-11-30", IsRecurring: true, CycleDay: 1},
+		"forged previous":  {BillID: b1, CustomerID: "c1", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", IsRecurring: true, CycleDay: 1, PreviousBillID: prev},
+		"previous, not recurring": {BillID: NextBillID(prev), CustomerID: "c1", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31",
+			PreviousBillID: prev},
+	}
+	for name, in := range cases {
+		t.Run(name, func(t *testing.T) {
+			env, store, starter := newRecurringEnvFor(t, in.BillID)
+			env.ExecuteWorkflow(BillWorkflow, in)
+			require.True(t, env.IsWorkflowCompleted())
+			require.Equal(t, ErrTypeInvalidArgument, errType(env.GetWorkflowError()))
+			require.Empty(t, store.opened)
+			require.Empty(t, starter.started)
+		})
+	}
+	// R31 is for recurring bills only: the workflow does not check the period
+	// of a bill that does not recur (R4 is a check of the API).
+	env, _, _ := newRecurringEnvFor(t, b1)
+	env.ExecuteWorkflow(BillWorkflow, WorkflowInput{BillID: b1, CustomerID: "c1", PeriodStart: "2026-11-01", PeriodEnd: "2026-11-30", CycleDay: 1})
+	require.NoError(t, env.GetWorkflowError(), "a bill that does not recur keeps today's rules")
+}

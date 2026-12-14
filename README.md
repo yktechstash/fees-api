@@ -2,7 +2,7 @@
 
 A fees API built with [Encore](https://encore.dev) and [Temporal](https://temporal.io). Each bill is one Temporal workflow. The workflow opens at the start of a billing period, accrues charges and refunds, and closes into an invoice. The close happens when the period ends or when a caller asks for it.
 
-- **Spec:** [`docs/spec.html`](docs/spec.html) has rules R1–R30, the API, sequence diagrams with every failure path, and a failure and recovery table. It is written in ASD-STE100 Simplified Technical English. A rendered copy is at https://claude.ai/artifact/Gs7skQayjkQP8SQnpn6B5b.
+- **Spec:** [`docs/spec.html`](docs/spec.html) has rules R1–R31, the API, sequence diagrams with every failure path, and a failure and recovery table. It is written in ASD-STE100 Simplified Technical English. A rendered copy is at https://claude.ai/artifact/Gs7skQayjkQP8SQnpn6B5b.
 - **Terms:** [`GLOSSARY.md`](GLOSSARY.md).
 
 ## Run it
@@ -58,11 +58,9 @@ echo "invoice $INVOICE"
 curl -s "$B/bills?customer_id=acme&status=CLOSED"
 curl -s $B/invoices/$INVOICE
 
-# A recurring bill: one monthly cycle that opens the next cycle when it ends.
-# The cycle starts today, so it ends on the day before the same day next month.
-NEXT_MONTH=$(date -u -v+1m -v-1d +%F 2>/dev/null || date -u -d '+1 month -1 day' +%F)
+# A recurring bill: one monthly cycle (15th to 14th) that opens the next cycle when it ends.
 curl -s -X POST $B/bills -H "Idempotency-Key: $KEY-recurring" \
-  -d "{\"customer_id\":\"acme\",\"period_start\":\"$START\",\"period_end\":\"$NEXT_MONTH\",\"is_recurring\":true}"
+  -d '{"customer_id":"acme","period_start":"2027-01-15","period_end":"2027-02-14","is_recurring":true}'
 ```
 
 | Endpoint | Success | Errors |
@@ -94,7 +92,7 @@ The brief has the caller close the bill: "each month we will start a bill and ad
 Some events must end a cycle before its date: the account closes, the customer leaves, or an invoice is needed now. The brief asks to "close an active bill" and says "Use temporal signals". `POST /bills/:id/close` sends the `close-bill` signal, and the timer is cancelled (R6). A signal is fire-and-forget, so the API gives **202 Accepted** with the bill at that moment (CLOSING or CLOSED), not 200 (R19). A second close changes nothing.
 
 **4. A new bill must not end in the past.**
-`period_end` must not be before today (R4). A bill for a finished period could never accept line items, because its timer would close it at once. `period_start` can be in the past, for example for a customer who joins in the middle of a cycle.
+`period_end` must not be before today (R4). A bill for a finished period could never accept line items, because its timer would close it at once. `period_start` can be in the past, for example for a customer who joins in the middle of a cycle. The one exception is the next bill of a recurring chain after a long outage: it closes at once, empty, and the chain catches up (R30). The first bill of a chain is checked again in the workflow (R31), so a chain cannot start in the past.
 
 **5. Only a recurring bill opens the next bill, and only when its period ends.**
 The brief says: "For each of our customers, each month we will start a bill and add items to the bill before finally signalling that the end of the month has been reached and we now want to collect the money." So by default the calling service opens each bill with `POST /bills`. The same sentence gives the end-of-month signal to the caller; assumption 2 says how we handle that part. A customer can also have more than one open bill for the same dates, for example if the calling service bills two fee types separately.
@@ -106,7 +104,11 @@ A caller that does not want to open every cycle itself sets `"is_recurring": tru
 
 The next bill covers the **next monthly cycle**, with the same cycle day: 15 January to 14 February is followed by 15 February to 14 March. Cycle day 1 gives calendar months. A month without the cycle day uses its last day (cycle day 31 gives 28 February). So a recurring bill must be one monthly cycle, or the create gives 400. The next bill is recurring too. `previous_bill_id` and `next_bill_id` link the bills of a chain.
 
-An **early close** (`POST /bills/:id/close`) ends the chain. It opens no next bill, because an early close usually means that the account is closing. Without this rule, a chain could never stop.
+An **early close** (`POST /bills/:id/close`) ends the chain. It opens no next bill, because an early close usually means that the account is closing. Without this rule, a chain could never stop. The early close also ends the current cycle at once: there is no "bill this month, then stop". A later `stop-recurring` signal could add that.
+
+If the chain is held up for more than one cycle (a long outage), each missed cycle gets an empty CLOSED bill, and the chain continues from the current cycle (R30).
+
+**Do not roll back** to a version before recurring bills while a recurring bill is open. The old worker cannot replay a history that has `OpenNextBill`, and it ignores `is_recurring`, so a chain would stop.
 
 ### Line items
 

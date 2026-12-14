@@ -70,6 +70,23 @@ func BillWorkflow(ctx workflow.Context, in WorkflowInput) (*Invoice, error) {
 		return nil, temporal.NewNonRetryableApplicationError(
 			fmt.Sprintf("a recurring bill must be one monthly cycle for cycle day %d", in.CycleDay), ErrTypeInvalidArgument, nil)
 	}
+	// R30: only OpenNextBill makes a bill with a previous bill, and its ID is
+	// fixed by the previous ID. So a workflow started by hand cannot take the
+	// place of the real next bill in a chain.
+	if in.PreviousBillID != "" && (!in.IsRecurring || in.BillID != NextBillID(in.PreviousBillID)) {
+		return nil, temporal.NewNonRetryableApplicationError(
+			fmt.Sprintf("bill %q is not the next bill of %q", in.BillID, in.PreviousBillID), ErrTypeInvalidArgument, nil)
+	}
+	// R31: the first bill of a chain must not have ended (R4). Otherwise one
+	// start in the distant past would open one empty bill for each missed
+	// cycle. A next bill can have ended: the chain then catches up after an
+	// outage, one empty CLOSED bill for each missed cycle.
+	if in.IsRecurring && in.PreviousBillID == "" {
+		if err := period.CheckNotEnded(workflow.Now(ctx)); err != nil {
+			return nil, temporal.NewNonRetryableApplicationError(
+				"the first bill of a recurring chain: "+err.Error(), ErrTypeInvalidArgument, nil)
+		}
+	}
 
 	b := &bill{
 		state: BillState{

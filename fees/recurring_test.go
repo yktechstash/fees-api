@@ -51,11 +51,52 @@ func TestCreateRecurringBill(t *testing.T) {
 	_, err = s.CreateBill(ctx, other)
 	require.Equal(t, errs.FailedPrecondition, code(err))
 
+	// The cycle day is the day of period_start, also when it is clamped.
+	for _, c := range []struct {
+		start, end string
+		day        int
+	}{{"2027-01-15", "2027-02-14", 15}, {"2027-02-28", "2027-03-27", 28}} {
+		cp := recurringParams("rec-day-" + c.start + t.Name())
+		cp.PeriodStart, cp.PeriodEnd = c.start, c.end
+		_, err := s.CreateBill(ctx, cp)
+		require.NoError(t, err, c.start)
+		require.Equal(t, c.day, f.inputs[len(f.inputs)-1].CycleDay)
+	}
+	wrong := recurringParams("rec-wrong-" + t.Name())
+	wrong.PeriodStart, wrong.PeriodEnd = "2027-02-28", "2027-03-30" // cycle day 28, not 31
+	_, err = s.CreateBill(ctx, wrong)
+	require.Equal(t, errs.InvalidArgument, code(err))
+
 	// A bill that does not recur has cycle day 0 and no is_recurring.
 	plain, err := s.CreateBill(ctx, createParams("plain-"+t.Name()))
 	require.NoError(t, err)
 	require.False(t, plain.IsRecurring)
 	require.Equal(t, 0, f.inputs[len(f.inputs)-1].CycleDay)
+}
+
+// R22 with is_recurring: the workflow was started by an earlier request and
+// there is no row yet. The row comes from the query data, with is_recurring.
+// A retry with a different is_recurring gives 400.
+func TestCreateRecurringAlreadyStarted(t *testing.T) {
+	ctx := context.Background()
+	s, f := newService(t)
+	f.startErr = serviceerror.NewWorkflowExecutionAlreadyStarted("started", "", "")
+
+	key := "rec-r22-" + t.Name()
+	f.state = openState(billing.NewBillID("cust-api", key), createParams(key))
+	f.state.IsRecurring = true
+
+	_, err := s.CreateBill(ctx, createParams(key)) // is_recurring false
+	require.Equal(t, errs.FailedPrecondition, code(err))
+
+	b, err := s.CreateBill(ctx, recurringParams(key))
+	require.NoError(t, err)
+	require.Equal(t, http.StatusCreated, b.HTTPStatus)
+	require.True(t, b.IsRecurring)
+	row, found, err := s.store.getBill(ctx, b.BillID)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.True(t, row.IsRecurring)
 }
 
 // R30: OpenNextBill writes the next row and links both bills. A retry
@@ -89,6 +130,16 @@ func TestOpenNextBillLinksTheChain(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, got.IsRecurring)
 	require.Equal(t, b.BillID, got.PreviousBillID)
+
+	// A CLOSED bill is read from Postgres; its row carries the link.
+	require.NoError(t, s.store.SaveInvoice(ctx, billing.Invoice{InvoiceID: billing.InvoiceID(b.BillID), BillID: b.BillID,
+		CustomerID: "cust-api", PeriodStart: "2026-12-01", PeriodEnd: "2026-12-31", LineItems: []billing.LineItem{},
+		Totals: []billing.Total{}, CloseReason: billing.ClosePeriodEnded, ClosedAt: today}))
+	closed, err := s.GetBill(ctx, b.BillID)
+	require.NoError(t, err)
+	require.Equal(t, billing.StatusClosed, closed.Status)
+	require.True(t, closed.IsRecurring)
+	require.Equal(t, next.BillID, closed.NextBillID)
 
 	list, err := s.ListBills(ctx, &ListBillsParams{CustomerID: "cust-api"})
 	require.NoError(t, err)

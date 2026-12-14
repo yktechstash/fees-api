@@ -129,10 +129,16 @@ func newEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *fakeStore) {
 // newRecurringEnv is newEnv with access to the starter.
 func newRecurringEnv(t *testing.T) (*testsuite.TestWorkflowEnvironment, *fakeStore, *fakeStarter) {
 	t.Helper()
+	return newRecurringEnvFor(t, input().BillID)
+}
+
+// newRecurringEnvFor runs the workflow with the given Bill ID as its ID.
+func newRecurringEnvFor(t *testing.T, billID string) (*testsuite.TestWorkflowEnvironment, *fakeStore, *fakeStarter) {
+	t.Helper()
 	var suite testsuite.WorkflowTestSuite
 	env := suite.NewTestWorkflowEnvironment()
 	env.SetStartTime(start)
-	env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: WorkflowID(input().BillID)})
+	env.SetStartWorkflowOptions(client.StartWorkflowOptions{ID: WorkflowID(billID)})
 	store, starter := newFakeStore(), &fakeStarter{}
 	env.RegisterWorkflow(BillWorkflow)
 	env.RegisterActivity(&Activities{Store: store, Starter: starter})

@@ -157,7 +157,7 @@ sequenceDiagram
     else workflow complete or not found
         T-->>A: not found
         A->>P: read the bill row, find the line item on the invoice by key
-        A-->>C: no row: 404. Row OPEN: 503 (R24). Key on invoice: 201 first item. Else 409
+        A-->>C: no row: 404. Row OPEN: 503 (R24). Key on invoice: 201 first item (400 if the body is different). Else 409
     else new update ID
         T->>W: validator
         Note over W: key already on the bill: accept (R25).<br/>Else status OPEN (409), body valid (400),<br/>transaction ID not on this bill (409), no overflow (400)
@@ -207,7 +207,7 @@ sequenceDiagram
             Note over A: no signal
         end
         A->>A: build the body as GET /bills/{id} does (R18)
-        A-->>C: 202 bill (OPEN, CLOSING or CLOSED)
+        A-->>C: 202 bill (CLOSING or CLOSED)
     else the period ends
         Note over W: the timer fires at 00:00 UTC on the day after period_end
     end
@@ -247,7 +247,7 @@ sequenceDiagram
     end
 ```
 
-The API refuses rather than guess. If Temporal or Postgres does not answer, it gives 503, or 504 after its 10 s limit, and the caller retries.
+The API refuses rather than guess. If Postgres fails, the API gives 503. If Temporal is not available, it gives 503, and if Temporal does not answer within the API's 10 s limit, it gives 504. The caller retries.
 
 ### 5. Postgres outage during a close
 
@@ -274,7 +274,7 @@ The workflow state is in Temporal, so the outage loses nothing. The bill stays C
 
 ### Idempotency
 
-A caller cannot tell a lost request from a lost response. After a timeout or a 503, the fee may or may not be on the bill. The caller must be able to send the request again without the risk of a second charge. So each create and each add-line-item request must have an `Idempotency-Key` header (R3). A retry sends the same key with the same body. The server does the work once, and gives the first result to every request with that key.
+A caller cannot tell a lost request from a lost response. After a timeout or a 503, the fee may or may not be on the bill. The caller must be able to send the request again without the risk of a second charge. So each create and each add-line-item request must have an `Idempotency-Key` header (R3). A retry sends the same key with the same body. The server does the work once, and gives the first result to every later request with that key. A request that the validator rejects leaves no trace, so a retry of it is checked again: a line item rejected for overflow can pass after a later refund.
 
 | Endpoint | Mechanism | Scope of the key |
 |---|---|---|
@@ -290,13 +290,13 @@ sequenceDiagram
     participant T as Temporal
     participant W as Bill workflow
 
-    C->>A: POST /line-items (key k1, tx-1)
+    C->>A: POST /bills/{id}/line-items (key k1, tx-1)
     A->>T: update ID k1
     T->>W: run the update
     W-->>T: line item (added_at 01:54:00)
     T-->>A: line item
     A--xC: response lost (time-out)
-    C->>A: POST /line-items again (key k1, tx-1)
+    C->>A: POST /bills/{id}/line-items again (key k1, tx-1)
     A->>T: update ID k1
     Note over T: k1 is known. Temporal does not run the update again
     T-->>A: the stored result
@@ -307,7 +307,7 @@ The bill has one line item. The retry gets **201** and the **same body**, with t
 
 **Same key, different body.** The key identifies one request. It is not a transaction ID that the caller can use again (R12).
 - If the first request succeeded, the API compares the stored result with the new body. If they are different, it gives **400** `FailedPrecondition`: the key was used for a different request. The same is true for a create with a different period.
-- If the first request failed in the update handler (for example **409** `TransactionExists`), every request with that key gets the same failure, whatever its body. Temporal gives the stored outcome before our code runs. Send the new request with a new key.
+- If the first request failed in the update handler (for example **409** `TransactionExists`), every request with that key gets the same failure, whatever its body. Temporal gives the stored outcome before our code runs. After the close, the same key gets 409 "bill not open" instead. Send the new request with a new key.
 
 **Key and transaction ID guard against different errors.**
 
@@ -318,7 +318,7 @@ The bill has one line item. The retry gets **201** and the **same body**, with t
 
 A client bug that sends one transaction with two new keys still cannot bill it twice.
 
-**Inside the system.** Temporal retries every activity until it succeeds, so every Postgres write is idempotent:
+**Inside the system.** Temporal retries an activity until it succeeds or gives a non-retryable error (such as `TransactionExists`), so every Postgres write is idempotent:
 - `RecordBillOpened` inserts the bill row, or does nothing if the row exists.
 - `ReserveTransaction` inserts the transaction ID, then checks which bill owns it. A retry for the same bill succeeds.
 - `SaveInvoice` uses invoice ID = UUIDv5(`invoice:{bill_id}`). A second run cannot make a second invoice.

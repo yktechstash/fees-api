@@ -2,6 +2,7 @@ package fees
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
@@ -630,4 +631,45 @@ func TestFromTemporalUsesContext(t *testing.T) {
 	require.Equal(t, errs.DeadlineExceeded, code(fromTemporal(expired, serviceerror.NewUnavailable("x"))))
 	require.Equal(t, errs.DeadlineExceeded, code(fromTemporal(context.Background(), updateDeadlineErr())))
 	require.Equal(t, errs.Unavailable, code(fromTemporal(context.Background(), serviceerror.NewUnavailable("x"))))
+}
+
+// R6, R12: the Idempotency-Key is a request header only. No response body
+// carries it, on an open bill, a closed bill, an invoice or an add.
+func TestNoIdempotencyKeyInResponses(t *testing.T) {
+	ctx := context.Background()
+	s, f := newService(t)
+	b, err := s.CreateBill(ctx, createParams("nokey-"+t.Name()))
+	require.NoError(t, err)
+	p := addParams("secret-key-"+t.Name(), billing.NewBillID("tx", t.Name()))
+	noKey := func(v any) {
+		t.Helper()
+		js, err := json.Marshal(v)
+		require.NoError(t, err)
+		require.NotContains(t, string(js), "idempotency_key")
+		require.NotContains(t, string(js), p.IdempotencyKey)
+	}
+
+	f.updateFn = func(billing.AddLineItemRequest) (billing.LineItem, error) { return itemFor(p), nil }
+	li, err := s.AddLineItem(ctx, b.BillID, p)
+	require.NoError(t, err)
+	noKey(li)
+
+	f.state = openState(b.BillID, createParams("x"))
+	f.state.LineItems = []billing.LineItem{itemFor(p)}
+	open, err := s.GetBill(ctx, b.BillID)
+	require.NoError(t, err)
+	require.Len(t, open.LineItems, 1)
+	noKey(open)
+
+	closeInStore(t, b.BillID, p.IdempotencyKey, p.TransactionID)
+	f.queryErr = serviceerror.NewNotFound("gone")
+	closed, err := s.GetBill(ctx, b.BillID)
+	require.NoError(t, err)
+	require.Len(t, closed.LineItems, 1)
+	noKey(closed)
+
+	inv, err := s.GetInvoice(ctx, billing.InvoiceID(b.BillID))
+	require.NoError(t, err)
+	require.Len(t, inv.LineItems, 1)
+	noKey(inv)
 }

@@ -70,6 +70,64 @@ curl -s $B/invoices/$INVOICE
 
 On 503 or 504, send the same request again with the same Idempotency-Key. A path ID is a UUID in any case; the API uses its lower-case form.
 
+## Assumptions and rationale
+
+The challenge leaves many choices open. This section lists each assumption, why we made it, and the rule in [`docs/spec.html`](docs/spec.html) that enforces it.
+
+### The billing cycle
+
+**1. A bill covers an explicit period: `period_start` to `period_end`.**
+A card statement works the same way: each statement covers a fixed cycle with a closing date. The cycle does not have to be a calendar month. A card cycle can run from the 15th to the 14th, and a bill can do the same. The caller sends both dates. The bill includes both dates, and all dates are UTC (R4, R5). The brief says "each month", but it does not say "calendar month", so the API does not force one.
+
+**2. The bill closes itself when the period ends (a timer).**
+A card statement closes on its closing date without any action from the cardholder. The bill workflow has a durable Temporal timer for 00:00 UTC on the day after `period_end` (R5). The timer survives restarts and deploys, so no cron job or sweeper is necessary. The timer follows the period exactly: the last day of the period still accepts line items, and the bill stops accepting them at the first moment of the next day.
+
+**3. A caller can close a bill early (a Temporal signal).**
+Some events must end a cycle before its date: the account closes, the customer leaves, or an invoice is needed now. The brief asks to "close an active bill" and to "use temporal signals". `POST /bills/:id/close` sends the `close-bill` signal, and the timer is cancelled (R6). A signal is fire-and-forget, so the API gives **202 Accepted** with the bill at that moment (CLOSING or CLOSED), not 200 (R19). A second close changes nothing.
+
+**4. A new bill must not end in the past.**
+`period_end` must not be before today (R4). A bill for a finished period could never accept line items, because its timer would close it at once. `period_start` can be in the past, for example for a customer who joins in the middle of a cycle.
+
+**5. The system does not open the next bill automatically.**
+The brief says: "For each of our customers, each month **we** will start a bill." We read "we" as Pave's calling service. That service knows each customer's billing day, plan and status, and it calls `POST /bills` for each new period. When a bill closes, nothing opens the next one. A customer that has left does not get a new bill by mistake. A customer can also have more than one open bill for the same dates, for example if the calling service bills two fee types separately.
+
+### Line items
+
+**6. A closed bill cannot change.**
+A card statement does not change after its closing date. Charges after that date go on the next statement. When the close starts, the bill goes to CLOSING and rejects every new line item with **409** (R8). It finishes the updates that it accepted before the close, and then makes the invoice (R15). The invoice is written once and never changes (R16).
+
+**7. Line items cannot be edited or deleted. A correction is a refund.**
+A ledger does not overwrite its entries. It adds new ones. The API has no update or delete endpoint for line items. To reverse a charge, add a `REFUND` line item that names the charge in `refunded_transaction_id` (R10). The refund can be on a later bill, as on a card statement. The system records the refunded transaction ID, but it does not check it against the charge.
+
+**8. A total can be negative, and it is not carried forward.**
+A refund on a later bill can make that bill's total negative, as a card statement can show a credit. The total is charges minus refunds, for each currency (R13). Moving a credit to the next bill is a decision for the collection step, which is not in scope.
+
+**9. Each transaction ID can be billed once, on all bills, for all time.**
+One real transaction must never be charged twice, also when two different requests send it. A second use gives **409** (R11). The ID is the caller's own string, any 1 to 255 bytes (R9).
+
+**10. Every add is accepted or rejected at once (a Temporal update, not a signal).**
+The caller must know whether the fee is on the bill. A signal cannot return a result. An update can, so the API answers 201, 400 or 409 synchronously (R7).
+
+**11. The caller decides which bill a line item goes on.**
+A line item has no transaction date, so the system does not check it against the period. An OPEN bill accepts any line item, also one sent before `period_start`.
+
+### Money and currency
+
+**12. Money is int64 micros.** These are millionths of the major unit, the same in Go, JSON and Postgres. They are exact, and they fit sub-cent fees. Floats are never used (R20). Each sum is checked for overflow (R14). See [Money](#money).
+
+**13. GEL and USD only, with a total for each currency.** The brief says "assume GEL and USD". A bill can mix the two, and each currency has its own total. The system does not convert between currencies.
+
+### Reliability
+
+**14. Every write can be retried safely.**
+Each create and add needs an `Idempotency-Key` (R3), and every Postgres write is idempotent. See [Idempotency](#idempotency).
+
+**15. The API refuses rather than guess (consistency before availability).**
+A billing system must not show a wrong total. If Temporal or Postgres cannot answer, the API gives 503 or 504, and the caller retries. Closed bills and invoices come from Postgres, so they stay readable while Temporal is down.
+
+**16. The local Temporal server is the Temporal CLI dev server, not Temporalite.**
+Temporalite's last release does not have workflow updates, and assumption 10 needs them (R27). See [Why not Temporalite?](#why-not-temporalite).
+
 ## Architecture
 
 ```mermaid
@@ -362,4 +420,4 @@ encore test ./...                  # adds the store and API tests against a real
 
 ## Not in scope
 
-Collecting the money, carrying a negative total to the next bill, checking that a refund matches a real charge, separate bills per category or currency, currency conversion, and auth.
+Collecting the money, carrying a negative total to the next bill, checking that a refund matches a real charge, opening bills on a schedule (assumption 5), currency conversion, and auth.
